@@ -17,26 +17,28 @@ select_language() {
         fi
         while true; do
             clear
-            echo -e "${MAGENTA}────────────────────────────────────────────────────────────${RESET}"
-            echo -e "${BOLD_CYAN}Select language / Выберите язык:${RESET}"
-            echo -e "${BLUE}1) English${RESET}"
-            echo -e "${BLUE}2) Русский${RESET}"
-            echo -e "${MAGENTA}────────────────────────────────────────────────────────────${RESET}"
-            read -p "$(echo -e "${BOLD_CYAN}Enter your choice (1-2) / Введите ваш выбор (1-2):${RESET}") " lang_choice
+            echo
+            echo -e "  ${BOLD_MAGENTA}╭──────────────────────────────────────────────────────╮${RESET}"
+            echo -e "  ${BOLD_MAGENTA}│${RESET}  ${BOLD_CYAN}RemnaSetup${RESET} · Select language / Выберите язык        ${BOLD_MAGENTA}│${RESET}"
+            echo -e "  ${BOLD_MAGENTA}╰──────────────────────────────────────────────────────╯${RESET}"
+            echo
+            echo -e "  ${BOLD_CYAN}1${RESET}  English"
+            echo -e "  ${BOLD_CYAN}2${RESET}  Русский"
+            echo
+            read -r -p "$(echo -e "  ${BOLD_CYAN}1/2${RESET}: ")" lang_choice || lang_choice=2
 
             case $lang_choice in
                 1)
                     LANGUAGE="en"
                     break
                     ;;
-                2)
+                2 | "")
                     LANGUAGE="ru"
                     break
                     ;;
                 *)
-                    echo -e "${BOLD_RED}Invalid choice. Please select 1 for English or 2 for Russian.${RESET}"
-                    echo -e "${BOLD_RED}Неверный выбор. Пожалуйста, выберите 1 для Английского или 2 для Русского.${RESET}"
-                    sleep 2
+                    echo -e "  ${BOLD_RED}✘ 1 = English, 2 = Русский${RESET}"
+                    sleep 1.5
                     ;;
             esac
         done

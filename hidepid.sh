@@ -31,6 +31,7 @@ UNIT="proc-hidepid.service"
 UNIT_FILE="/etc/systemd/system/$UNIT"
 LOGIND_DROPIN="/etc/systemd/system/systemd-logind.service.d/hidepid.conf"
 ASSUME_YES=0
+QUIET=0
 
 # ---------- output helpers ----------
 
@@ -50,6 +51,7 @@ Usage: hidepid.sh [on|off|status] [--yes]
 
 Options:
   -y, --yes   Do not ask for confirmation
+  -q, --quiet No output unless something changes or fails (implies --yes)
   -h, --help  Show this help
 
 Add an admin account to the exception group: usermod -aG $GROUP <user>
@@ -133,10 +135,22 @@ do_status() {
     fi
 }
 
+already_on() {
+    [[ $(current_hidepid) == 2 ]] || return 1
+    has_systemd || return 0
+    systemctl is-enabled --quiet "$UNIT" 2>/dev/null
+}
+
 do_on() {
     local users gid
+    # --quiet (RemnaSetup runs this on every start): nothing to do -> no output at all
+    if ((QUIET == 1)) && already_on; then
+        exit 0
+    fi
     users=$(affected_users)
-    if [[ -n $users ]]; then
+    if ((QUIET == 1)); then
+        [[ -n $users ]] && warn "hidepid: not in group '$GROUP': $(paste -sd, <<<"$users"). Admins: usermod -aG $GROUP <user>"
+    elif [[ -n $users ]]; then
         warn "These login users are not in the '$GROUP' group:"
         while IFS= read -r u; do printf '      %s\n' "$u" >&2; done <<<"$users"
         warn "They will see only their own processes; systemd does not support global hidepid and"
@@ -197,6 +211,10 @@ EOF
         # pick up the supplementary group; existing sessions stay
         systemctl restart systemd-logind 2>/dev/null || warn "Could not restart systemd-logind (reboot to apply)."
     fi
+    if ((QUIET == 1)); then
+        printf '\033[1;32m[ok]\033[0m hidepid=2: other users can no longer see root processes (group %s is exempt)\n' "$GROUP"
+        return 0
+    fi
     ok "/proc is mounted with hidepid=2,gid=$gid"
     echo "Check as a normal user: ps aux   (only own processes are listed)"
 }
@@ -223,12 +241,25 @@ main() {
             off | disable) action="off" ;;
             status) action="status" ;;
             -y | --yes) ASSUME_YES=1 ;;
+            -q | --quiet) QUIET=1; ASSUME_YES=1 ;;
             -h | --help) usage; exit 0 ;;
             *) usage >&2; die "Unknown argument: $1" ;;
         esac
         shift
     done
     action="${action:-status}"
+
+    if ((QUIET == 1)); then
+        # only errors and a one-line result; info/ok messages are muted
+        info() { :; }
+        ok() { :; }
+        case "$action" in
+            on) require_root; do_on ;;
+            off) require_root; do_off ;;
+            status) do_status ;;
+        esac
+        return
+    fi
 
     printf '\n\033[1;35m🔒 /proc hidepid\033[0m\n'
     case "$action" in

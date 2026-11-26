@@ -98,8 +98,13 @@ while IFS= read -r -d '' f; do
 done < <(find "$SOURCE_DIR" -type f -name '*.sh' -print0)
 ((syntax_failed == 0)) || fail "A script in the archive has a syntax error; nothing was changed."
 
+[[ -f "${roots[0]%/}/hidepid.sh" ]] || fail "Missing file in the archive: hidepid.sh"
+bash -n "${roots[0]%/}/hidepid.sh" || fail "hidepid.sh has a syntax error; nothing was changed."
+
 mkdir -p "$STAGE_DIR" || fail "Could not create the staging directory."
 cp -a "$SOURCE_DIR/." "$STAGE_DIR/" || fail "Could not stage the files."
+# RemnaSetup applies hidepid=2 on every start; the script lives once, in the repo root
+cp "${roots[0]%/}/hidepid.sh" "$STAGE_DIR/scripts/common/hidepid.sh" || fail "Could not stage hidepid.sh."
 # keep the chosen menu language
 [[ -f "$TARGET_DIR/.language" ]] && cp -p "$TARGET_DIR/.language" "$STAGE_DIR/.language"
 

@@ -27,18 +27,16 @@ WORK_DIR=""
 LOCAL_DIR=""
 
 # Items in execution order. id -> file / title
-IDS=(1 2 3 4 5 6 7)
-declare -A FILE=([1]=swapfile.sh [2]=ipv6.sh [3]=netplan-primary-ip.sh [4]=ufw.sh [5]=fail2ban.sh [6]=remnasetup.sh [7]=hidepid.sh)
-declare -A TITLE=([1]="Swapfile" [2]="IPv6" [3]="Netplan primary IP" [4]="ufw" [5]="fail2ban" [6]="RemnaSetup" [7]="hidepid")
+IDS=(1 2 3 4 5 6)
+declare -A FILE=([1]=swapfile.sh [2]=ipv6.sh [3]=netplan-primary-ip.sh [4]=ufw.sh [5]=fail2ban.sh [6]=remnasetup.sh)
+declare -A TITLE=([1]="Swapfile" [2]="IPv6" [3]="Netplan primary IP" [4]="ufw" [5]="fail2ban" [6]="RemnaSetup")
 declare -A DESC=(
     [1]="swap-файл и vm.swappiness"
     [2]="включить / выключить IPv6"
     [3]="сменить основной исходящий IPv4"
     [4]="файрвол: SSH, 443, порт ноды для панели"
     [5]="защита SSH от перебора"
-    [6]="панель Remnawave / нода Remnanode (своё меню)"
-    [7]="скрыть чужие процессы в /proc и ps (hidepid=2)"
-)
+    [6]="панель Remnawave / нода Remnanode (своё меню)")
 PRESET=(1 2 4 5) # "a" — quick node setup
 
 SELECTED=() SKIPPED=()
@@ -303,15 +301,6 @@ status_6() {
     fi
 }
 
-status_7() {
-    local opts
-    opts=$(awk '$2 == "/proc" && $3 == "proc" { o = $4 } END { print o }' /proc/mounts 2>/dev/null)
-    case ",$opts," in
-        *,hidepid=2,* | *,hidepid=invisible,*) echo "$GRN|включён (hidepid=2)" ;;
-        *) echo "$GRY|выключен" ;;
-    esac
-}
-
 item_available() {
     [[ $1 != 3 ]] || netplan_available
 }
@@ -360,7 +349,7 @@ show_descriptions() {
     done
     echo
     printf '  %sВыбор: один пункт (4), несколько (1 4 5 или 1,4,5), диапазон (1-3), a — пресет.%s\n' "$GRY" "$R"
-    printf '  %sПорядок выполнения всегда: swap → IPv6 → netplan → ufw → fail2ban → RemnaSetup → hidepid.%s\n' "$GRY" "$R"
+    printf '  %sПорядок выполнения всегда: swap → IPv6 → netplan → ufw → fail2ban → RemnaSetup.%s\n' "$GRY" "$R"
     pause
 }
 
@@ -397,11 +386,11 @@ parse_selection() {
     for tok in ${raw//,/ }; do
         if [[ $tok == a ]]; then
             for i in "${PRESET[@]}"; do pick[$i]=1; done
-        elif [[ $tok =~ ^([1-7])-([1-7])$ ]]; then
+        elif [[ $tok =~ ^([1-6])-([1-6])$ ]]; then
             a=${BASH_REMATCH[1]} b=${BASH_REMATCH[2]}
             ((a <= b)) || return 1
             for ((i = a; i <= b; i++)); do pick[$i]=1; done
-        elif [[ $tok =~ ^[1-7]$ ]]; then
+        elif [[ $tok =~ ^[1-6]$ ]]; then
             pick[$tok]=1
         else
             return 1
@@ -486,15 +475,6 @@ configure_5() {
     args="--maxretry $maxretry --bantime $bantime"
     [[ -n $ignore ]] && args+=" --ignoreip $(join_commas "$ignore")"
     ARGS[5]="$args"
-}
-
-configure_7() {
-    local action
-    section 7
-    printf '    %sRoot и группа proc видят всё. Для других пользователей systemd hidepid не поддерживает —%s\n' "$GRY" "$R" >/dev/tty
-    printf '    %sскрипт покажет, кого это затронет.%s\n' "$GRY" "$R" >/dev/tty
-    action=$(ask_choice "Действие" 1 "1|включить hidepid=2" "2|выключить")
-    if [[ $action == 1 ]]; then ARGS[7]="on --yes"; else ARGS[7]="off"; fi
 }
 
 configure_6() {

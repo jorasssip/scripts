@@ -4,7 +4,7 @@
 
 ## ⭐ Меню — все скрипты в одном
 
-Цветное меню со статусом сервера: выберите один скрипт или сразу несколько (`1 4 5`, `1-3`, `a` — быстрая настройка ноды: swap + IPv6 + ufw + fail2ban). Меню заранее спросит все параметры (Enter — значение по умолчанию), покажет очередь, после подтверждения выполнит в правильном порядке (swap → IPv6 → netplan → ufw → fail2ban → RemnaSetup → hidepid) и выведет итог. Пункт 6 открывает меню RemnaSetup, пункт 7 — hidepid. Скрипты каждый раз скачиваются свежими, весь вывод пишется в `/var/log/jorasssip-scripts/`.
+Цветное меню со статусом сервера: выберите один скрипт или сразу несколько (`1 4 5`, `1-3`, `a` — быстрая настройка ноды: swap + IPv6 + ufw + fail2ban). Меню заранее спросит все параметры (Enter — значение по умолчанию), покажет очередь, после подтверждения выполнит в правильном порядке (swap → IPv6 → netplan → ufw → fail2ban → RemnaSetup) и выведет итог. Пункт 6 открывает меню RemnaSetup. Скрипты каждый раз скачиваются свежими, весь вывод пишется в `/var/log/jorasssip-scripts/`.
 
 ```bash
 bash <(curl -fsSL raw.githubusercontent.com/jorasssip/scripts/main/menu.sh)
@@ -80,7 +80,7 @@ curl -fsSL https://raw.githubusercontent.com/jorasssip/scripts/main/netplan-prim
 
 ## hidepid
 
-Скрывает чужие процессы: обычный пользователь в `ps` и `/proc` видит только свои, поэтому не прочитает аргументы процессов root (например, пароль `7z -p…` во время бэкапа). Root и группа `proc` видят всё. Применяется сразу и при каждой загрузке (юнит `proc-hidepid.service`), выключается командой `off`:
+Скрывает чужие процессы: обычный пользователь в `ps` и `/proc` видит только свои, поэтому не прочитает аргументы процессов root (например, пароль `7z -p…` во время бэкапа). Root и группа `proc` видят всё. Применяется сразу и при каждой загрузке (юнит `proc-hidepid.service`), выключается командой `off`. **RemnaSetup включает его автоматически при каждом запуске**; отдельно:
 
 ```bash
 bash <(curl -fsSL raw.githubusercontent.com/jorasssip/scripts/main/hidepid.sh) on
@@ -90,7 +90,7 @@ bash <(curl -fsSL raw.githubusercontent.com/jorasssip/scripts/main/hidepid.sh) o
 
 ## RemnaSetup
 
-Установка и обновление панели **Remnawave** (с Caddy, страницей подписок, бэкапами в Telegram/S3) и ноды **Remnanode** (Caddy или Nginx self-steal, BBR, WARP, IPv6). Исправленный форк [Capybara-z/RemnaSetup](https://github.com/Capybara-z/RemnaSetup); среди прочего wildcard-сертификат для ноды выпускается строго на введённый домен (`nl.domain.com` → `*.nl.domain.com`), а переустановка панели не удаляет базу без спроса. Полный список изменений — в [remnasetup/README.md](remnasetup/README.md).
+Установка и обновление панели **Remnawave** (с Caddy, страницей подписок, бэкапами в Telegram/S3) и ноды **Remnanode** (Caddy или Nginx self-steal, BBR, WARP, IPv6). Главный экран показывает статус сервера по ролям — панель, страница подписок, нода (сайт-заглушка, сертификат, WARP), система (BBR, IPv6, hidepid, ufw, fail2ban, Docker); `remnasetup.sh status` выводит его без меню. Исправленный форк [Capybara-z/RemnaSetup](https://github.com/Capybara-z/RemnaSetup); среди прочего wildcard-сертификат для ноды выпускается строго на введённый домен (`nl.domain.com` → `*.nl.domain.com`), а переустановка панели не удаляет базу без спроса. Полный список изменений — в [remnasetup/README.md](remnasetup/README.md).
 
 ```bash
 bash <(curl -fsSL raw.githubusercontent.com/jorasssip/scripts/main/remnasetup.sh)
