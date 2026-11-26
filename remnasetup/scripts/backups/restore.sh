@@ -228,7 +228,7 @@ if [ -f "$REMWAVE_DIR/.env" ] && [ -f "$REMWAVE_DIR/docker-compose.yml" ]; then
         RESERVE_OK=false
     fi
 
-    (cd "$RESERVE_TMP" && 7z a -t7z -m0=lzma2 -mx=9 -mfb=273 -md=64m -ms=on -p"$PASSWORD" "$BACKUP_DIR/$RESERVE_ARCHIVE" . >/dev/null 2>&1) || RESERVE_OK=false
+    (cd "$RESERVE_TMP" && 7z a -t7z -m0=lzma2 -mx=9 -mfb=273 -md=64m -ms=on -mhe=on -p"$PASSWORD" "$BACKUP_DIR/$RESERVE_ARCHIVE" . >/dev/null 2>&1) || RESERVE_OK=false
 
     if [ "$RESERVE_OK" != true ]; then
         error "$(get_string "panel_db_dump_failed")"

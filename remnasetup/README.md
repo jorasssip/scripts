@@ -33,4 +33,9 @@ bash <(curl -fsSL raw.githubusercontent.com/jorasssip/scripts/main/remnasetup.sh
 - WARP: аккаунт wgcf хранится в `/etc/wireguard` (не теряется при обновлении RemnaSetup), загрузка с проверкой HTTP-ошибок, `Table = off` всегда в `[Interface]`, неизвестная архитектура — ошибка вместо amd64.
 - Caddy на чистом Debian 13: устанавливается `gnupg`. Ошибки 7z в бэкапах больше не скрываются; `update-full` не трогает отсутствующую страницу подписок; убран устаревший `ssl_stapling`.
 
+**Структура**
+- Общий код ноды вынесен в `scripts/common/node.sh` (Docker, логи, контейнер ноды, BBR, Caddy/Nginx self-steal, сертификаты) и `scripts/common/warp.sh` (WARP). Полная установка и отдельные пункты меню вызывают одни и те же функции, раньше это были расходившиеся копии.
+- Общий код панели — `scripts/common/panel.sh`.
+- Бэкапы шифруют и имена файлов внутри архива (`7z -mhe=on`); старые архивы восстанавливаются как раньше.
+
 `SECRET_KEY` ноды по-прежнему записывается в `docker-compose.yml` в формате из документации Remnawave.

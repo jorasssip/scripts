@@ -3,57 +3,7 @@
 source "/opt/remnasetup/scripts/common/colors.sh"
 source "/opt/remnasetup/scripts/common/functions.sh"
 source "/opt/remnasetup/scripts/common/languages.sh"
-
-check_docker() {
-    if command -v docker >/dev/null 2>&1; then
-        info "$(get_string "install_node_docker_installed")"
-        return 0
-    else
-        return 1
-    fi
-}
-
-install_docker() {
-    info "$(get_string "install_node_installing_docker")"
-    curl -fsSL https://get.docker.com | sh || {
-        error "$(get_string "install_node_docker_error")"
-        exit 1
-    }
-    success "$(get_string "install_node_docker_success")"
-}
-
-setup_logs_and_logrotate() {
-    info "$(get_string "install_node_setup_logs")"
-
-    if [ ! -d "/var/log/remnanode" ]; then
-        mkdir -p /var/log/remnanode
-        info "$(get_string "install_node_logs_dir_created")"
-    else
-        info "$(get_string "install_node_logs_dir_exists")"
-    fi
-
-    chmod 755 /var/log/remnanode
-
-    if ! command -v logrotate >/dev/null 2>&1; then
-        apt-get update -y && apt-get install -y logrotate
-    fi
-
-    if [ ! -f "/etc/logrotate.d/remnanode" ] || ! grep -q "copytruncate" /etc/logrotate.d/remnanode; then
-        tee /etc/logrotate.d/remnanode > /dev/null <<EOF
-/var/log/remnanode/*.log {
-    size 50M
-    rotate 5
-    compress
-    missingok
-    notifempty
-    copytruncate
-}
-EOF
-        success "$(get_string "install_node_logs_configured")"
-    else
-        info "$(get_string "install_node_logs_already_configured")"
-    fi
-}
+source "/opt/remnasetup/scripts/common/node.sh"
 
 check_remnanode() {
     if [ -f "/opt/remnanode/docker-compose.yml" ]; then
@@ -97,27 +47,6 @@ check_remnanode() {
         done
     fi
     return 0
-}
-
-install_remnanode() {
-    info "$(get_string "install_node_installing")"
-    # The compose file contains SECRET_KEY: root only (never chmod 777 /opt).
-    mkdir -p /opt/remnanode
-    chown root:root /opt/remnanode
-    chmod 700 /opt/remnanode
-    cd /opt/remnanode || exit 1
-
-    cp "/opt/remnasetup/data/docker/node-compose.yml" docker-compose.yml
-    chmod 600 docker-compose.yml
-
-    sed -i "s|\$NODE_PORT|$NODE_PORT|g" docker-compose.yml
-    sed -i "s|\$SECRET_KEY|$SECRET_KEY|g" docker-compose.yml
-
-    docker compose up -d || {
-        error "$(get_string "install_node_error")"
-        exit 1
-    }
-    success "$(get_string "install_node_success")"
 }
 
 main() {

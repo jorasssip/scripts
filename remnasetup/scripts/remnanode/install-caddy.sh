@@ -3,6 +3,7 @@
 source "/opt/remnasetup/scripts/common/colors.sh"
 source "/opt/remnasetup/scripts/common/functions.sh"
 source "/opt/remnasetup/scripts/common/languages.sh"
+source "/opt/remnasetup/scripts/common/node.sh"
 
 check_caddy() {
     if command -v caddy >/dev/null 2>&1; then
@@ -40,61 +41,6 @@ check_caddy() {
         done
     fi
     return 0
-}
-
-stop_nginx_if_running() {
-    if command -v nginx >/dev/null 2>&1; then
-        warn "$(get_string "install_full_node_nginx_detected_stopping")"
-        systemctl stop nginx 2>/dev/null || true
-        systemctl disable nginx 2>/dev/null || true
-    fi
-}
-
-install_caddy() {
-    stop_nginx_if_running
-    info "$(get_string "install_caddy_node_installing")"
-    apt-get update -y
-    apt-get install -y curl gnupg debian-keyring debian-archive-keyring apt-transport-https
-    curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/gpg.key' | gpg --yes --dearmor -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg
-    curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt' | tee /etc/apt/sources.list.d/caddy-stable.list
-    apt-get update -y
-    apt-get install -y caddy
-
-    success "$(get_string "install_caddy_node_installed")"
-}
-
-setup_site() {
-    info "$(get_string "install_caddy_node_setup_site")"
-    mkdir -p /var/www/site
-
-    RANDOM_META_ID=$(openssl rand -hex 16)
-    RANDOM_CLASS=$(openssl rand -hex 8)
-    RANDOM_COMMENT=$(openssl rand -hex 12)
-
-    META_NAMES=("render-id" "view-id" "page-id" "config-id")
-    RANDOM_META_NAME=${META_NAMES[$RANDOM % ${#META_NAMES[@]}]}
-    
-    cp -r "/opt/remnasetup/data/site/"* /var/www/site/
-
-    sed -i "/<meta name=\"viewport\"/a \    <meta name=\"$RANDOM_META_NAME\" content=\"$RANDOM_META_ID\">\n    <!-- $RANDOM_COMMENT -->" /var/www/site/index.html
-    sed -i "s/<body/<body class=\"$RANDOM_CLASS\"/" /var/www/site/index.html
-
-    sed -i "1i /* $RANDOM_COMMENT */" /var/www/site/assets/style.css
-    sed -i "1i // $RANDOM_COMMENT" /var/www/site/assets/main.js
-    chown -R root:root /var/www/site
-    find /var/www/site -type d -exec chmod 755 {} +
-    find /var/www/site -type f -exec chmod 644 {} +
-
-    success "$(get_string "install_caddy_node_site_configured")"
-}
-
-update_caddy_config() {
-    info "$(get_string "install_caddy_node_updating_config")"
-    cp "/opt/remnasetup/data/caddy/caddyfile-node" /etc/caddy/Caddyfile
-    sed -i "s/\$DOMAIN/$DOMAIN/g" /etc/caddy/Caddyfile
-    sed -i "s/\$MONITOR_PORT/$MONITOR_PORT/g" /etc/caddy/Caddyfile
-    systemctl restart caddy
-    success "$(get_string "install_caddy_node_config_updated")"
 }
 
 main() {

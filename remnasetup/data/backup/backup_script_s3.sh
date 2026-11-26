@@ -43,7 +43,7 @@ fi
 cp "$REMWAVE_DIR/.env" "$TMP_DIR/"
 cp "$REMWAVE_DIR/docker-compose.yml" "$TMP_DIR/"
 
-(cd "$TMP_DIR" && 7z a -t7z -m0=lzma2 -mx=9 -mfb=273 -md=64m -ms=on -p"$PASSWORD" "$BACKUP_DIR/$FINAL_ARCHIVE" . >/dev/null 2>&1)
+(cd "$TMP_DIR" && 7z a -t7z -m0=lzma2 -mx=9 -mfb=273 -md=64m -ms=on -mhe=on -p"$PASSWORD" "$BACKUP_DIR/$FINAL_ARCHIVE" . >/dev/null 2>&1)
 if [ $? -ne 0 ] || [ ! -s "$BACKUP_DIR/$FINAL_ARCHIVE" ]; then
   echo "[$(date)] 7z archive creation failed" >&2
   rm -rf "$TMP_DIR"
