@@ -54,8 +54,8 @@ install_caddy() {
     stop_nginx_if_running
     info "$(get_string "install_caddy_node_installing")"
     apt-get update -y
-    apt-get install -y debian-keyring debian-archive-keyring apt-transport-https
-    curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/gpg.key' | gpg --dearmor -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg
+    apt-get install -y curl gnupg debian-keyring debian-archive-keyring apt-transport-https
+    curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/gpg.key' | gpg --yes --dearmor -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg
     curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt' | tee /etc/apt/sources.list.d/caddy-stable.list
     apt-get update -y
     apt-get install -y caddy
@@ -66,7 +66,6 @@ install_caddy() {
 setup_site() {
     info "$(get_string "install_caddy_node_setup_site")"
     mkdir -p /var/www/site
-    chmod -R 777 /var/www/site
 
     RANDOM_META_ID=$(openssl rand -hex 16)
     RANDOM_CLASS=$(openssl rand -hex 8)
@@ -82,7 +81,10 @@ setup_site() {
 
     sed -i "1i /* $RANDOM_COMMENT */" /var/www/site/assets/style.css
     sed -i "1i // $RANDOM_COMMENT" /var/www/site/assets/main.js
-    
+    chown -R root:root /var/www/site
+    find /var/www/site -type d -exec chmod 755 {} +
+    find /var/www/site -type f -exec chmod 644 {} +
+
     success "$(get_string "install_caddy_node_site_configured")"
 }
 
@@ -118,7 +120,7 @@ main() {
     fi
 
     if [[ -n "$MONITOR_PORT" ]]; then
-        if [[ "$MONITOR_PORT" =~ ^[0-9]+$ ]]; then
+        if is_valid_port "$MONITOR_PORT"; then
             info "MONITOR_PORT=$MONITOR_PORT"
         else
             error "$(get_string "install_caddy_node_port_must_be_number")"
@@ -133,7 +135,7 @@ main() {
                 question "$(get_string "install_caddy_node_enter_port")"
                 MONITOR_PORT="$REPLY"
                 MONITOR_PORT=${MONITOR_PORT:-8443}
-                if [[ "$MONITOR_PORT" =~ ^[0-9]+$ ]]; then
+                if is_valid_port "$MONITOR_PORT"; then
                     break
                 fi
                 warn "$(get_string "install_caddy_node_port_must_be_number")"

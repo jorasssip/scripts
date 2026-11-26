@@ -26,7 +26,64 @@ menu() {
 }
 
 question() {
-    read -p "$(echo -e "${BOLD_CYAN}$1${RESET}") " REPLY
+    # EOF (no terminal / non-interactive run without the needed variable) must not
+    # turn every "ask until valid" loop into an endless loop.
+    if ! read -r -p "$(echo -e "${BOLD_CYAN}$1${RESET}") " REPLY; then
+        echo
+        error "No input available (non-interactive run?). Pass the value via environment variables."
+        exit 1
+    fi
+}
+
+# Same as question, but the answer is not echoed (passwords, API tokens).
+question_secret() {
+    if ! read -r -s -p "$(echo -e "${BOLD_CYAN}$1${RESET}") " REPLY; then
+        echo
+        error "No input available (non-interactive run?). Pass the value via environment variables."
+        exit 1
+    fi
+    echo
+}
+
+is_valid_port() {
+    [[ "$1" =~ ^[1-9][0-9]{0,4}$ ]] && (( 10#$1 <= 65535 ))
+}
+
+# Persist sysctl settings in /etc/sysctl.d (Debian 13 / Ubuntu 26.04 no longer read
+# /etc/sysctl.conf at boot). $1 = file name, rest = "key = value" lines.
+write_sysctl_conf() {
+    local file="/etc/sysctl.d/$1"
+    shift
+    command -v sysctl >/dev/null 2>&1 || apt-get install -y procps >/dev/null 2>&1 || true
+    mkdir -p /etc/sysctl.d
+    {
+        echo "# Managed by RemnaSetup (github.com/jorasssip/scripts)"
+        printf '%s\n' "$@"
+    } > "$file"
+    chmod 644 "$file"
+    sysctl -q -p "$file" >/dev/null 2>&1 || true
+}
+
+# Renewal uses the hooks stored in /etc/letsencrypt/renewal/*.conf by `certbot certonly`
+# (pre/post hooks for standalone, deploy hook for DNS-01) and the packaged certbot.timer.
+# Older RemnaSetup versions added a weekly root cron job that stopped nginx and did not
+# start it again when the renewal failed — remove it.
+setup_certbot_auto_renewal() {
+    if crontab -u root -l 2>/dev/null | grep -q "/usr/bin/certbot renew"; then
+        crontab -u root -l 2>/dev/null | grep -v "/usr/bin/certbot renew" | crontab -u root -
+    fi
+    if [ -d /run/systemd/system ] && systemctl list-unit-files certbot.timer >/dev/null 2>&1; then
+        systemctl enable --now certbot.timer >/dev/null 2>&1 || true
+    fi
+}
+
+# Remove lines previously appended to /etc/sysctl.conf by older RemnaSetup versions.
+remove_legacy_sysctl_lines() {
+    [ -f /etc/sysctl.conf ] || return 0
+    local pattern
+    for pattern in "$@"; do
+        sed -i "\\|^${pattern}\$|d" /etc/sysctl.conf
+    done
 }
 
 command_exists() {
@@ -182,7 +239,12 @@ export -f warn
 export -f error
 export -f success
 export -f menu
+export -f setup_certbot_auto_renewal
 export -f question
+export -f question_secret
+export -f is_valid_port
+export -f write_sysctl_conf
+export -f remove_legacy_sysctl_lines
 export -f command_exists
 export -f check_root
 export -f check_directory

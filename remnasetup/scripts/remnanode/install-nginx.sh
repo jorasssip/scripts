@@ -95,9 +95,21 @@ get_certificates() {
     local domain="$1"
     local cert_method="$2"
     local email="$3"
-    local base_domain
-    base_domain=$(echo "$domain" | awk -F. '{print $(NF-1)"."$NF}')
+    # Wildcard strictly for the entered domain: nl.example.com -> nl.example.com + *.nl.example.com
+    # (not *.example.com: a wildcard covers one level only, and the root zone is not ours to claim).
+    domain="${domain,,}"
+    domain="${domain#\*.}"
+    domain="${domain%.}"
+    DOMAIN="$domain"
+    local base_domain="$domain"
     local wildcard_domain="*.$base_domain"
+
+    local certbot_hooks=(--deploy-hook "systemctl try-reload-or-restart nginx")
+    if [[ "$cert_method" == "2" ]]; then
+        # standalone needs port 80; the post hook always starts nginx again, even if renewal fails
+        certbot_hooks=(--pre-hook "systemctl stop nginx" --post-hook "systemctl start nginx || true")
+    fi
+
 
     info "$(get_string "install_nginx_node_obtaining_certs") $domain"
 
@@ -111,7 +123,7 @@ get_certificates() {
                     exit 1
                 fi
                 while true; do
-                    question "$(get_string "install_nginx_node_enter_cf_token")"
+                    question_secret "$(get_string "install_nginx_node_enter_cf_token")"
                     CF_API_KEY="$REPLY"
                     if [[ -n "$CF_API_KEY" ]]; then
                         break
@@ -161,6 +173,8 @@ EOL
                 --email "$CF_EMAIL" \
                 --agree-tos \
                 --non-interactive \
+                --cert-name "$base_domain" \
+                "${certbot_hooks[@]}" \
                 --key-type ecdsa \
                 --elliptic-curve secp384r1 || {
                 error "$(get_string "install_nginx_node_cert_failed")"
@@ -194,6 +208,8 @@ EOL
                 --email "$LE_EMAIL" \
                 --agree-tos \
                 --non-interactive \
+                --cert-name "$base_domain" \
+                "${certbot_hooks[@]}" \
                 --key-type ecdsa \
                 --elliptic-curve secp384r1 || {
                 error "$(get_string "install_nginx_node_cert_failed")"
@@ -211,7 +227,7 @@ EOL
                     exit 1
                 fi
                 while true; do
-                    question "$(get_string "install_nginx_node_enter_gcore_token")"
+                    question_secret "$(get_string "install_nginx_node_enter_gcore_token")"
                     GCORE_API_KEY="$REPLY"
                     if [[ -n "$GCORE_API_KEY" ]]; then
                         break
@@ -254,6 +270,8 @@ EOL
                 --email "$LE_EMAIL" \
                 --agree-tos \
                 --non-interactive \
+                --cert-name "$base_domain" \
+                "${certbot_hooks[@]}" \
                 --key-type ecdsa \
                 --elliptic-curve secp384r1 || {
                 error "$(get_string "install_nginx_node_cert_failed")"
@@ -267,21 +285,9 @@ EOL
 }
 
 setup_certbot_renewal() {
-    local cert_method="$1"
-
-    if ! crontab -u root -l 2>/dev/null | grep -q "/usr/bin/certbot renew"; then
-        info "$(get_string "install_nginx_node_setup_renewal")"
-        local cron_command
-        if [ "$cert_method" == "2" ]; then
-            cron_command="systemctl stop nginx && /usr/bin/certbot renew --quiet && systemctl start nginx"
-        else
-            cron_command="/usr/bin/certbot renew --quiet && systemctl reload nginx"
-        fi
-        (crontab -u root -l 2>/dev/null; echo "0 5 * * 0 $cron_command") | crontab -u root -
-        success "$(get_string "install_nginx_node_renewal_configured")"
-    else
-        info "$(get_string "install_nginx_node_renewal_exists")"
-    fi
+    info "$(get_string "install_nginx_node_setup_renewal")"
+    setup_certbot_auto_renewal
+    success "$(get_string "install_nginx_node_renewal_configured")"
 }
 
 setup_site() {
@@ -303,6 +309,9 @@ setup_site() {
 
     sed -i "1i /* $RANDOM_COMMENT */" /var/www/site/assets/style.css
     sed -i "1i // $RANDOM_COMMENT" /var/www/site/assets/main.js
+    chown -R root:root /var/www/site
+    find /var/www/site -type d -exec chmod 755 {} +
+    find /var/www/site -type f -exec chmod 644 {} +
 
     success "$(get_string "install_nginx_node_site_configured")"
 }
@@ -361,7 +370,7 @@ main() {
     fi
 
     if [[ -n "$MONITOR_PORT" ]]; then
-        if [[ "$MONITOR_PORT" =~ ^[0-9]+$ ]]; then
+        if is_valid_port "$MONITOR_PORT"; then
             info "MONITOR_PORT=$MONITOR_PORT"
         else
             error "$(get_string "install_nginx_node_port_must_be_number")"
@@ -376,7 +385,7 @@ main() {
                 question "$(get_string "install_nginx_node_enter_port")"
                 MONITOR_PORT="$REPLY"
                 MONITOR_PORT=${MONITOR_PORT:-8443}
-                if [[ "$MONITOR_PORT" =~ ^[0-9]+$ ]]; then
+                if is_valid_port "$MONITOR_PORT"; then
                     break
                 fi
                 warn "$(get_string "install_nginx_node_port_must_be_number")"

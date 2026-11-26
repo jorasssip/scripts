@@ -1,179 +1,36 @@
-# RemnaSetup
+# RemnaSetup (fork)
 
-<div align="center">
+Установка и обслуживание **Remnawave** (панель, страница подписок, Caddy, бэкапы) и **Remnanode** (нода, Caddy/Nginx self-steal, BBR, WARP, IPv6).
 
-[English](README.en.md) | [Русский](README.md)
-
-![RemnaSetup](https://img.shields.io/badge/RemnaSetup-2.5-blue)
-![License](https://img.shields.io/badge/License-MIT-green)
-![Platform](https://img.shields.io/badge/Platform-Ubuntu%20%7C%20Debian-orange)
-
-Скрипт для установки и управления инфраструктурой **Remnawave** и **Remnanode**
-
-[![Stars](https://img.shields.io/github/stars/Capybara-z/RemnaSetup?style=social)](https://github.com/Capybara-z/RemnaSetup)
-
-</div>
-
----
-
-## Установка
+Форк [Capybara-z/RemnaSetup](https://github.com/Capybara-z/RemnaSetup) (коммит `55495e9`, MIT, © 2024 Capybara) с исправлениями. Запуск:
 
 ```bash
-bash <(curl -fsSL raw.githubusercontent.com/Capybara-z/RemnaSetup/refs/heads/main/install.sh)
+bash <(curl -fsSL raw.githubusercontent.com/jorasssip/scripts/main/remnasetup.sh)
 ```
 
-или
+Установщик скачивает эту папку, проверяет архив и синтаксис всех скриптов и только потом заменяет `/opt/remnasetup` (владелец `root:root`). Неинтерактивные команды: `install-node`, `install-node-only`, `install-caddy-node`, `install-nginx-node`, `install-bbr`, `install-warp`, `update-node` — значения передаются переменными окружения (`DOMAIN`, `NODE_PORT`, `SECRET_KEY`, `CERT_METHOD`, `CF_API_KEY`, …).
 
-```bash
-curl -fsSL https://raw.githubusercontent.com/Capybara-z/RemnaSetup/refs/heads/main/install.sh -o install.sh && chmod +x install.sh && sudo bash ./install.sh
-```
+## Отличия от оригинала
 
----
+**Безопасность и данные**
+- Убран `chmod -R 777 /opt` (делал root-скрипты из cron доступными на запись всем). `/opt/remnanode` — 700, compose с `SECRET_KEY` — 600; `/var/www/site` больше не 777.
+- `/opt/remnasetup` принадлежит root, а не первому попавшемуся пользователю.
+- Переустановка панели больше не удаляет базу по одному «y»: отдельный вопрос «удалить базу?» (по умолчанию — нет, текущие учётные данные и секреты переиспользуются), перед любыми изменениями делается дамп в `/opt/backups`, а остановка и удаление выполняются только после ввода всех данных.
+- Восстановление удаляет текущую базу только при успешно созданной страховочной копии.
+- Пароль бэкапа, токены Telegram и ключи S3 подставляются в cron-скрипт безопасно (`printf %q`, раньше `sed` ломался на `| & "` и позволял выполнить код от root); файлы бэкапов — 700.
+- Пароли и токены вводятся скрыто.
 
-## Возможности
+**Исправленные баги**
+- Wildcard-сертификат выпускается строго на введённый домен: `nl.domain.com` → `nl.domain.com` + `*.nl.domain.com` (раньше `*.domain.com`, который не покрывает `nl.domain.com` с поддоменами и захватывает корневую зону).
+- Продление сертификатов — через хуки certbot и штатный `certbot.timer` (standalone: nginx запускается обратно даже при ошибке продления; DNS-01: reload nginx). Старый cron, оставлявший nginx выключенным, удаляется.
+- BBR и отключение IPv6 пишутся в `/etc/sysctl.d/` — Debian 13 и Ubuntu 26.04 не читают `/etc/sysctl.conf` при загрузке, настройки терялись после перезагрузки.
+- Неинтерактивный запуск без нужных переменных завершается с понятной ошибкой вместо бесконечного цикла.
+- Восстановление из Telegram снова доступно (ответ «n» сравнивался со строкой `telegram`), устанавливается `jq`, учитываются все присланные архивы.
+- Установка страницы подписок обновляет `SUB_PUBLIC_DOMAIN` панели (правился несуществующий `SUB_DOMAIN`); `FRONT_END_DOMAIN` = домен панели.
+- Ответ «нет» на «обновить Caddy/Nginx?» действительно оставляет конфиг как есть.
+- Нода останавливается только после ввода всех данных; порты проверяются (1-65535, без конфликтов с 443/метриками/портом мониторинга).
+- Переустановка Caddy панели берёт порт панели из текущего `.env`.
+- WARP: аккаунт wgcf хранится в `/etc/wireguard` (не теряется при обновлении RemnaSetup), загрузка с проверкой HTTP-ошибок, `Table = off` всегда в `[Interface]`, неизвестная архитектура — ошибка вместо amd64.
+- Caddy на чистом Debian 13: устанавливается `gnupg`. Ошибки 7z в бэкапах больше не скрываются; `update-full` не трогает отсутствующую страницу подписок; убран устаревший `ssl_stapling`.
 
-### Remnawave (панель)
-- Полная установка (Remnawave + Caddy)
-- Установка панели / страницы подписок / Caddy по отдельности
-- Обновление всех компонентов
-- Бэкап и восстановление (ручной, автоматический, с отправкой в Telegram или S3-хранилище)
-
-### Remnanode (нода)
-- Полная установка (Remnanode + Caddy/Nginx + BBR + WARP)
-- Веб-сервер на выбор: **Caddy** или **Nginx** с self-steal
-- Nginx: поддержка proxy protocol, сертификаты через Cloudflare DNS-01 / HTTP-01 / Gcore DNS-01
-- Управление IPv6
-- WARP-NATIVE (by distillium)
-- BBR оптимизация
-
----
-
-## Non-interactive режим
-
-Можно передать параметры через переменные окружения и команду — скрипт выполнится без вопросов.
-
-### Полная установка ноды с Caddy
-
-```bash
-DOMAIN=node.example.com \
-MONITOR_PORT=8443 \
-NODE_PORT=3001 \
-SECRET_KEY='ваш_ключ' \
-WEBSERVER=caddy \
-INSTALL_WARP=y \
-BBR_ANSWER=y \
-sudo -E bash /opt/remnasetup/remnasetup.sh install-node
-```
-
-### Полная установка ноды с Nginx
-
-```bash
-DOMAIN=node.example.com \
-MONITOR_PORT=8443 \
-NODE_PORT=3001 \
-SECRET_KEY='ваш_ключ' \
-WEBSERVER=nginx \
-USE_PROXY_PROTOCOL=n \
-CERT_METHOD=1 \
-CF_API_KEY='токен' \
-CF_EMAIL='email@example.com' \
-INSTALL_WARP=y \
-BBR_ANSWER=y \
-sudo -E bash /opt/remnasetup/remnasetup.sh install-node
-```
-
-### Пропуск компонентов
-
-```bash
-DOMAIN=node.example.com \
-WEBSERVER=caddy \
-MONITOR_PORT=8443 \
-SKIP_REMNANODE=true \
-SKIP_WARP=true \
-SKIP_BBR=true \
-sudo -E bash /opt/remnasetup/remnasetup.sh install-node
-```
-
-### Доступные команды
-
-| Команда | Описание |
-|---|---|
-| `install-node` | Полная установка ноды |
-| `install-node-only` | Только Remnanode |
-| `install-caddy-node` | Только Caddy |
-| `install-nginx-node` | Только Nginx |
-| `install-bbr` | Только BBR |
-| `install-warp` | Только WARP |
-| `update-node` | Обновить Remnanode |
-
-### Переменные окружения
-
-| Переменная | Описание | По умолчанию |
-|---|---|---|
-| `DOMAIN` | Домен ноды | — |
-| `MONITOR_PORT` | Порт веб-сервера | `8443` |
-| `NODE_PORT` | Порт ноды | `3001` |
-| `SECRET_KEY` | Ключ подключения к панели | — |
-| `WEBSERVER` | `caddy` или `nginx` | — |
-| `USE_PROXY_PROTOCOL` | `y` / `n` (для nginx) | — |
-| `CERT_METHOD` | `1` (Cloudflare) / `2` (HTTP-01) / `3` (Gcore) | — |
-| `CF_API_KEY` | Cloudflare API токен (cert_method=1) | — |
-| `CF_EMAIL` | Cloudflare email (cert_method=1) | — |
-| `LE_EMAIL` | Email для сертификата (cert_method=2/3) | — |
-| `GCORE_API_KEY` | Gcore API токен (cert_method=3) | — |
-| `INSTALL_WARP` | `y` / `n` | — |
-| `BBR_ANSWER` | `y` / `n` | — |
-| `SKIP_WEBSERVER` | `true` — пропустить веб-сервер | — |
-| `SKIP_REMNANODE` | `true` — пропустить ноду | — |
-| `SKIP_WARP` | `true` — пропустить WARP | — |
-| `SKIP_BBR` | `true` — пропустить BBR | — |
-| `UPDATE_REMNANODE` | `true` — переустановить ноду | — |
-| `UPDATE_CADDY` | `true` — переустановить Caddy | — |
-| `UPDATE_NGINX` | `true` — переустановить Nginx | — |
-| `LANGUAGE` | `ru` / `en` | `ru` |
-
-Без аргументов скрипт работает в обычном интерактивном режиме через меню.
-
----
-
-## Автоматические бэкапы
-
-Расписание: ежедневно в заданное время или каждые N часов (настраивается через cron).
-
-При настройке доступны три варианта хранения:
-
-1. **Telegram** — отправка архива в Telegram-чат через бота
-2. **S3-хранилище** — загрузка в любое S3-совместимое хранилище
-3. **Локально** — только на сервере
-
-### S3-хранилище
-
-Поддерживается любое S3-совместимое хранилище (Yandex Object Storage, Selectel, Timeweb, MinIO и др.).
-
-При настройке запрашиваются:
-
-| Параметр | Описание | По умолчанию |
-|---|---|---|
-| Endpoint | URL S3-сервиса | — |
-| Access Key | Ключ доступа | — |
-| Secret Key | Секретный ключ | — |
-| Bucket | Имя бакета | — |
-| Region | Регион | — |
-| Path | Путь (префикс) внутри бакета | — |
-| Keep | Количество хранимых бэкапов в S3 (`0` — хранить все) | — |
-
-При ручном бэкапе, если ранее настроен S3, скрипт предложит загрузить архив в то же хранилище.
-
----
-
-## Контакты
-
-Telegram: [@KaTTuBaRa](https://t.me/KaTTuBaRa)
-
-## Поддержка проекта
-
-Сделано при поддержке [SoloBot](https://github.com/Vladless/Solo_bot) ([@solonet_sup](https://t.me/solonet_sup))
-
-## Лицензия
-
-MIT
+`SECRET_KEY` ноды по-прежнему записывается в `docker-compose.yml` в формате из документации Remnawave.

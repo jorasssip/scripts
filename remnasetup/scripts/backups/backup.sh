@@ -14,9 +14,10 @@ FINAL_ARCHIVE="remnawave-backup-$DATE.7z"
 TMP_DIR="$BACKUP_DIR/tmp-$DATE"
 
 mkdir -p "$BACKUP_DIR"
+chmod 700 "$BACKUP_DIR"
 
 while true; do
-    question "$(get_string "backup_enter_password")"
+    question_secret "$(get_string "backup_enter_password")"
     ARCHIVE_PASSWORD="$REPLY"
     if [ ${#ARCHIVE_PASSWORD} -ge 8 ]; then
         break
@@ -27,8 +28,18 @@ done
 
 UPLOAD_S3=false
 S3_CONFIG="$BACKUP_DIR/auto_backup/backup.sh"
+
+# Read KEY from the auto backup script. Values are written shell-quoted (printf %q) by
+# auto_backup.sh, older versions wrote KEY="value"; evaluating the single assignment line
+# in a subshell handles both. The file is root-owned and mode 700.
+read_cfg() {
+    local line
+    line=$(grep -m1 "^$1=" "$S3_CONFIG" 2>/dev/null) || return 0
+    bash -c 'eval "$1"; printf "%s" "${!2}"' _ "$line" "$1"
+}
+
 if [ -f "$S3_CONFIG" ] && grep -q 'S3_ENDPOINT=' "$S3_CONFIG" 2>/dev/null; then
-    S3_ENDPOINT=$(grep '^S3_ENDPOINT=' "$S3_CONFIG" | head -1 | cut -d'"' -f2)
+    S3_ENDPOINT=$(read_cfg S3_ENDPOINT)
     if [ -n "$S3_ENDPOINT" ]; then
         while true; do
             question "$(get_string "backup_upload_s3")"
@@ -120,11 +131,11 @@ rm -rf "$TMP_DIR"
 success "$(get_string "backup_ready" "$BACKUP_DIR/$FINAL_ARCHIVE")"
 
 if [ "$UPLOAD_S3" = true ]; then
-    S3_ACCESS_KEY=$(grep '^S3_ACCESS_KEY=' "$S3_CONFIG" | head -1 | cut -d'"' -f2)
-    S3_SECRET_KEY=$(grep '^S3_SECRET_KEY=' "$S3_CONFIG" | head -1 | cut -d'"' -f2)
-    S3_BUCKET=$(grep '^S3_BUCKET=' "$S3_CONFIG" | head -1 | cut -d'"' -f2)
-    S3_REGION=$(grep '^S3_REGION=' "$S3_CONFIG" | head -1 | cut -d'"' -f2)
-    S3_PATH=$(grep '^S3_PATH=' "$S3_CONFIG" | head -1 | cut -d'"' -f2)
+    S3_ACCESS_KEY=$(read_cfg S3_ACCESS_KEY)
+    S3_SECRET_KEY=$(read_cfg S3_SECRET_KEY)
+    S3_BUCKET=$(read_cfg S3_BUCKET)
+    S3_REGION=$(read_cfg S3_REGION)
+    S3_PATH=$(read_cfg S3_PATH)
 
     export AWS_ACCESS_KEY_ID="$S3_ACCESS_KEY"
     export AWS_SECRET_ACCESS_KEY="$S3_SECRET_KEY"

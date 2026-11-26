@@ -64,7 +64,8 @@ uninstall_warp_native() {
     systemctl disable wg-quick@warp &>/dev/null || true
 
     rm -f /etc/wireguard/warp.conf &>/dev/null
-    rm -rf /etc/wireguard &>/dev/null
+    # keep the registered WARP account so reconfiguring does not create a new one
+    find /etc/wireguard -mindepth 1 -maxdepth 1 ! -name wgcf-account.toml -exec rm -rf {} + 2>/dev/null || true
     rm -f /usr/local/bin/wgcf &>/dev/null
     rm -f wgcf-account.toml wgcf-profile.conf &>/dev/null
 
@@ -105,6 +106,13 @@ install_warp_native() {
     success "$(get_string "warp_native_dns_ok")"
     echo ""
 
+    WGCF_WORK_DIR=$(mktemp -d /tmp/wgcf.XXXXXX) || exit 1
+    chmod 700 "$WGCF_WORK_DIR"
+    cd "$WGCF_WORK_DIR" || exit 1
+    if [[ -f /etc/wireguard/wgcf-account.toml ]]; then
+        cp /etc/wireguard/wgcf-account.toml ./wgcf-account.toml
+    fi
+
     info "$(get_string "warp_native_download_wgcf")"
     WGCF_RELEASE_URL="https://api.github.com/repos/ViRb3/wgcf/releases/latest"
     WGCF_VERSION=$(curl -s "$WGCF_RELEASE_URL" | grep tag_name | cut -d '"' -f 4)
@@ -119,7 +127,10 @@ install_warp_native() {
         x86_64) WGCF_ARCH="amd64" ;;
         aarch64|arm64) WGCF_ARCH="arm64" ;;
         armv7l) WGCF_ARCH="armv7" ;;
-        *) WGCF_ARCH="amd64" ;;
+        *)
+            error "Unsupported architecture: $ARCH"
+            exit 1
+            ;;
     esac
 
     info "$(get_string "warp_native_arch_detected") $ARCH -> $WGCF_ARCH"
@@ -133,7 +144,7 @@ install_warp_native() {
             exit 1
         }
     elif command -v curl &>/dev/null; then
-        curl -sL "$WGCF_DOWNLOAD_URL" -o "$WGCF_BINARY_NAME" || {
+        curl -fsSL --retry 3 "$WGCF_DOWNLOAD_URL" -o "$WGCF_BINARY_NAME" || {
             error "$(get_string "warp_native_wgcf_download_failed")"
             exit 1
         }
@@ -229,7 +240,7 @@ install_warp_native() {
     }
 
     if ! grep -q "Table = off" "$WGCF_CONF_FILE"; then
-        sed -i '/^MTU =/aTable = off' "$WGCF_CONF_FILE" || {
+        sed -i '/^\[Interface\]/aTable = off' "$WGCF_CONF_FILE" || {
             error "$(get_string "warp_native_table_off_failed")"
             exit 1
         }
@@ -246,6 +257,8 @@ install_warp_native() {
         error "$(get_string "warp_native_wireguard_dir_failed")"
         exit 1
     }
+    chmod 700 /etc/wireguard
+    install -m 600 wgcf-account.toml /etc/wireguard/wgcf-account.toml 2>/dev/null || true
     mv "$WGCF_CONF_FILE" /etc/wireguard/warp.conf || {
         error "$(get_string "warp_native_config_move_failed")"
         exit 1
@@ -430,6 +443,7 @@ EOF
     success "$(get_string "warp_native_watchdog_cron_set")"
     echo ""
 
+    cd / && rm -rf "$WGCF_WORK_DIR"
     restore_dns
     success "$(get_string "warp_native_installation_complete")"
     echo ""

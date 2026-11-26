@@ -9,6 +9,25 @@ AUTO_BACKUP_DIR="$BACKUP_DIR/auto_backup"
 SCRIPT_DIR="/opt/remnasetup/data/backup"
 
 mkdir -p "$AUTO_BACKUP_DIR"
+# backup.sh contains the archive password and Telegram/S3 credentials and is run by root cron
+chmod 700 "$BACKUP_DIR" "$AUTO_BACKUP_DIR"
+
+# Replace the placeholder line KEY="" in a script with KEY=<shell-quoted value>.
+# (sed with the raw value broke on | & " and allowed $(...) to be injected into a root cron job)
+set_script_var() {
+    local file="$1" key="$2" quoted tmp line
+    quoted=$(printf '%q' "$3")
+    tmp=$(mktemp)
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        if [[ "$line" == "$key=\"\"" ]]; then
+            printf '%s=%s\n' "$key" "$quoted"
+        else
+            printf '%s\n' "$line"
+        fi
+    done < "$file" > "$tmp"
+    cat "$tmp" > "$file"
+    rm -f "$tmp"
+}
 
 LANGUAGE_FILE="/opt/remnasetup/.language"
 if [ -f "$LANGUAGE_FILE" ]; then
@@ -155,9 +174,14 @@ fi
 question "$(get_string "auto_backup_enter_storage")"
 STORAGE_DAYS="$REPLY"
 STORAGE_DAYS=${STORAGE_DAYS:-3}
+while ! [[ "$STORAGE_DAYS" =~ ^[1-9][0-9]{0,3}$ ]]; do
+    warn "$(get_string "auto_backup_enter_number")"
+    question "$(get_string "auto_backup_enter_storage")"
+    STORAGE_DAYS="${REPLY:-3}"
+done
 
 while true; do
-    question "$(get_string "auto_backup_enter_password")"
+    question_secret "$(get_string "auto_backup_enter_password")"
     PASSWORD="$REPLY"
     if [ ${#PASSWORD} -ge 8 ]; then
         break
@@ -179,16 +203,16 @@ BACKUP_DEST="local"
 
 if [ "$DEST_CHOICE" = "1" ]; then
     BACKUP_DEST="telegram"
-    question "$(get_string "auto_backup_enter_bot_token")"
+    question_secret "$(get_string "auto_backup_enter_bot_token")"
     BOT_TOKEN="$REPLY"
 
     question "$(get_string "auto_backup_enter_chat_id")"
     CHAT_ID="$REPLY"
 
     cp "$SCRIPT_DIR/backup_script_tg.sh" "$AUTO_BACKUP_DIR/backup.sh"
-    sed -i "s|BOT_TOKEN=\"\"|BOT_TOKEN=\"$BOT_TOKEN\"|" "$AUTO_BACKUP_DIR/backup.sh"
-    sed -i "s|CHAT_ID=\"\"|CHAT_ID=\"$CHAT_ID\"|" "$AUTO_BACKUP_DIR/backup.sh"
-    sed -i "s|LANGUAGE=\"\"|LANGUAGE=\"$LANGUAGE\"|" "$AUTO_BACKUP_DIR/backup.sh"
+    set_script_var "$AUTO_BACKUP_DIR/backup.sh" BOT_TOKEN "$BOT_TOKEN"
+    set_script_var "$AUTO_BACKUP_DIR/backup.sh" CHAT_ID "$CHAT_ID"
+    set_script_var "$AUTO_BACKUP_DIR/backup.sh" LANGUAGE "$LANGUAGE"
 
 elif [ "$DEST_CHOICE" = "2" ]; then
     BACKUP_DEST="s3"
@@ -208,7 +232,7 @@ elif [ "$DEST_CHOICE" = "2" ]; then
     done
 
     while true; do
-        question "$(get_string "auto_backup_s3_enter_secret_key")"
+        question_secret "$(get_string "auto_backup_s3_enter_secret_key")"
         S3_SECRET_KEY="$REPLY"
         if [[ -n "$S3_SECRET_KEY" ]]; then break; fi
         warn "$(get_string "auto_backup_s3_field_required")"
@@ -259,23 +283,23 @@ elif [ "$DEST_CHOICE" = "2" ]; then
     fi
 
     cp "$SCRIPT_DIR/backup_script_s3.sh" "$AUTO_BACKUP_DIR/backup.sh"
-    sed -i "s|S3_ENDPOINT=\"\"|S3_ENDPOINT=\"$S3_ENDPOINT\"|" "$AUTO_BACKUP_DIR/backup.sh"
-    sed -i "s|S3_ACCESS_KEY=\"\"|S3_ACCESS_KEY=\"$S3_ACCESS_KEY\"|" "$AUTO_BACKUP_DIR/backup.sh"
-    sed -i "s|S3_SECRET_KEY=\"\"|S3_SECRET_KEY=\"$S3_SECRET_KEY\"|" "$AUTO_BACKUP_DIR/backup.sh"
-    sed -i "s|S3_BUCKET=\"\"|S3_BUCKET=\"$S3_BUCKET\"|" "$AUTO_BACKUP_DIR/backup.sh"
-    sed -i "s|S3_REGION=\"\"|S3_REGION=\"$S3_REGION\"|" "$AUTO_BACKUP_DIR/backup.sh"
-    sed -i "s|S3_PATH=\"\"|S3_PATH=\"$S3_PATH\"|" "$AUTO_BACKUP_DIR/backup.sh"
-    sed -i "s|S3_KEEP=\"\"|S3_KEEP=\"$S3_KEEP\"|" "$AUTO_BACKUP_DIR/backup.sh"
-    sed -i "s|LANGUAGE=\"\"|LANGUAGE=\"$LANGUAGE\"|" "$AUTO_BACKUP_DIR/backup.sh"
+    set_script_var "$AUTO_BACKUP_DIR/backup.sh" S3_ENDPOINT "$S3_ENDPOINT"
+    set_script_var "$AUTO_BACKUP_DIR/backup.sh" S3_ACCESS_KEY "$S3_ACCESS_KEY"
+    set_script_var "$AUTO_BACKUP_DIR/backup.sh" S3_SECRET_KEY "$S3_SECRET_KEY"
+    set_script_var "$AUTO_BACKUP_DIR/backup.sh" S3_BUCKET "$S3_BUCKET"
+    set_script_var "$AUTO_BACKUP_DIR/backup.sh" S3_REGION "$S3_REGION"
+    set_script_var "$AUTO_BACKUP_DIR/backup.sh" S3_PATH "$S3_PATH"
+    set_script_var "$AUTO_BACKUP_DIR/backup.sh" S3_KEEP "$S3_KEEP"
+    set_script_var "$AUTO_BACKUP_DIR/backup.sh" LANGUAGE "$LANGUAGE"
 
 else
     cp "$SCRIPT_DIR/backup_script.sh" "$AUTO_BACKUP_DIR/backup.sh"
 fi
 
-sed -i "s|PASSWORD=\"\"|PASSWORD=\"$PASSWORD\"|" "$AUTO_BACKUP_DIR/backup.sh"
+set_script_var "$AUTO_BACKUP_DIR/backup.sh" PASSWORD "$PASSWORD"
 sed -i "s|-mtime +3|-mtime +$STORAGE_DAYS|" "$AUTO_BACKUP_DIR/backup.sh"
 
-chmod +x "$AUTO_BACKUP_DIR/backup.sh"
+chmod 700 "$AUTO_BACKUP_DIR/backup.sh"
 
 ensure_cron_installed
 

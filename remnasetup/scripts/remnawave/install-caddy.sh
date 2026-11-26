@@ -85,13 +85,20 @@ main() {
     question "$(get_string "install_caddy_enter_panel_domain")"
     PANEL_DOMAIN="$REPLY"
     if [[ "$PANEL_DOMAIN" != "n" && "$PANEL_DOMAIN" != "N" && -n "$PANEL_DOMAIN" ]]; then
-        question "$(get_string "install_caddy_enter_panel_port")"
-        PANEL_PORT="$REPLY"
-        if [[ "$PANEL_PORT" == "n" || "$PANEL_PORT" == "N" ]]; then
-            PANEL_PORT=""
-        else
-            PANEL_PORT=${PANEL_PORT:-3000}
-        fi
+        # default = the port the installed panel really listens on
+        local current_port
+        current_port=$(grep -E '^APP_PORT=' /opt/remnawave/.env 2>/dev/null | head -1 | cut -d'=' -f2- | tr -d '"')
+        current_port=${current_port:-3000}
+        while true; do
+            question "$(get_string "install_caddy_enter_panel_port") [$current_port]"
+            PANEL_PORT="${REPLY:-$current_port}"
+            if [[ "$PANEL_PORT" == "n" || "$PANEL_PORT" == "N" ]]; then
+                PANEL_PORT=""
+                break
+            fi
+            is_valid_port "$PANEL_PORT" && break
+            warn "$(get_string "install_full_node_port_must_be_number")"
+        done
     else
         PANEL_DOMAIN=""
         PANEL_PORT=""

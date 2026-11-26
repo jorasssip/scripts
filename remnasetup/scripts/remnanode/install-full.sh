@@ -172,13 +172,14 @@ request_data() {
 
     if [[ "$SKIP_WEBSERVER" != "true" ]]; then
         if [[ -n "$MONITOR_PORT" ]]; then
+            is_valid_port "$MONITOR_PORT" || { error "$(get_string "install_full_node_port_must_be_number")"; exit 1; }
             info "MONITOR_PORT=$MONITOR_PORT"
         else
             while true; do
                 question "$(get_string "install_full_node_enter_port")"
                 MONITOR_PORT="$REPLY"
                 MONITOR_PORT=${MONITOR_PORT:-8443}
-                if [[ "$MONITOR_PORT" =~ ^[0-9]+$ ]]; then
+                if is_valid_port "$MONITOR_PORT" && [[ "$MONITOR_PORT" != "443" && "$MONITOR_PORT" != "80" ]]; then
                     break
                 fi
                 warn "$(get_string "install_full_node_port_must_be_number")"
@@ -244,6 +245,7 @@ request_data() {
 
     if [[ "$SKIP_REMNANODE" != "true" ]]; then
         if [[ -n "$NODE_PORT" ]]; then
+            is_valid_port "$NODE_PORT" || { error "$(get_string "install_full_node_port_must_be_number")"; exit 1; }
             info "NODE_PORT=$NODE_PORT"
         else
             while true; do
@@ -267,7 +269,7 @@ request_data() {
                     fi
                 fi
                 NODE_PORT=${NODE_PORT:-3001}
-                if [[ "$NODE_PORT" =~ ^[0-9]+$ ]]; then
+                if is_valid_port "$NODE_PORT" && [[ "$NODE_PORT" != "$MONITOR_PORT" && "$NODE_PORT" != "443" ]]; then
                     break
                 fi
                 warn "$(get_string "install_full_node_port_must_be_number")"
@@ -386,7 +388,8 @@ uninstall_warp_native() {
     systemctl disable wg-quick@warp &>/dev/null || true
 
     rm -f /etc/wireguard/warp.conf &>/dev/null
-    rm -rf /etc/wireguard &>/dev/null
+    # keep the registered WARP account so reconfiguring does not create a new one
+    find /etc/wireguard -mindepth 1 -maxdepth 1 ! -name wgcf-account.toml -exec rm -rf {} + 2>/dev/null || true
     rm -f /usr/local/bin/wgcf &>/dev/null
     rm -f wgcf-account.toml wgcf-profile.conf &>/dev/null
 
@@ -427,6 +430,13 @@ install_warp() {
     success "$(get_string "warp_native_dns_ok")"
     echo ""
 
+    WGCF_WORK_DIR=$(mktemp -d /tmp/wgcf.XXXXXX) || exit 1
+    chmod 700 "$WGCF_WORK_DIR"
+    cd "$WGCF_WORK_DIR" || exit 1
+    if [[ -f /etc/wireguard/wgcf-account.toml ]]; then
+        cp /etc/wireguard/wgcf-account.toml ./wgcf-account.toml
+    fi
+
     info "$(get_string "warp_native_download_wgcf")"
     WGCF_RELEASE_URL="https://api.github.com/repos/ViRb3/wgcf/releases/latest"
     WGCF_VERSION=$(curl -s "$WGCF_RELEASE_URL" | grep tag_name | cut -d '"' -f 4)
@@ -441,7 +451,10 @@ install_warp() {
         x86_64) WGCF_ARCH="amd64" ;;
         aarch64|arm64) WGCF_ARCH="arm64" ;;
         armv7l) WGCF_ARCH="armv7" ;;
-        *) WGCF_ARCH="amd64" ;;
+        *)
+            error "Unsupported architecture: $ARCH"
+            exit 1
+            ;;
     esac
 
     info "$(get_string "warp_native_arch_detected") $ARCH -> $WGCF_ARCH"
@@ -455,7 +468,7 @@ install_warp() {
             exit 1
         }
     elif command -v curl &>/dev/null; then
-        curl -sL "$WGCF_DOWNLOAD_URL" -o "$WGCF_BINARY_NAME" || {
+        curl -fsSL --retry 3 "$WGCF_DOWNLOAD_URL" -o "$WGCF_BINARY_NAME" || {
             error "$(get_string "warp_native_wgcf_download_failed")"
             exit 1
         }
@@ -551,7 +564,7 @@ install_warp() {
     }
 
     if ! grep -q "Table = off" "$WGCF_CONF_FILE"; then
-        sed -i '/^MTU =/aTable = off' "$WGCF_CONF_FILE" || {
+        sed -i '/^\[Interface\]/aTable = off' "$WGCF_CONF_FILE" || {
             error "$(get_string "warp_native_table_off_failed")"
             exit 1
         }
@@ -568,6 +581,8 @@ install_warp() {
         error "$(get_string "warp_native_wireguard_dir_failed")"
         exit 1
     }
+    chmod 700 /etc/wireguard
+    install -m 600 wgcf-account.toml /etc/wireguard/wgcf-account.toml 2>/dev/null || true
     mv "$WGCF_CONF_FILE" /etc/wireguard/warp.conf || {
         error "$(get_string "warp_native_config_move_failed")"
         exit 1
@@ -752,16 +767,18 @@ EOF
     success "$(get_string "warp_native_watchdog_cron_set")"
     echo ""
 
+    cd / && rm -rf "$WGCF_WORK_DIR"
     restore_dns
     success "$(get_string "warp_native_installation_complete")"
 }
 
 install_bbr() {
     info "$(get_string "install_full_node_installing_bbr")"
-    modprobe tcp_bbr
-    echo "net.core.default_qdisc=fq" | tee -a /etc/sysctl.conf
-    echo "net.ipv4.tcp_congestion_control=bbr" | tee -a /etc/sysctl.conf
-    sysctl -p
+    modprobe tcp_bbr 2>/dev/null || true
+    remove_legacy_sysctl_lines "net.core.default_qdisc=fq" "net.ipv4.tcp_congestion_control=bbr"
+    write_sysctl_conf 99-remnasetup-bbr.conf \
+        "net.core.default_qdisc = fq" \
+        "net.ipv4.tcp_congestion_control = bbr"
     success "$(get_string "install_full_node_bbr_installed_success")"
 }
 
@@ -798,7 +815,7 @@ EOF
 
 install_caddy() {
     info "$(get_string "install_full_node_installing_caddy")"
-    apt-get install -y curl debian-keyring debian-archive-keyring apt-transport-https
+    apt-get install -y curl gnupg debian-keyring debian-archive-keyring apt-transport-https
     curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/gpg.key' | gpg --yes --dearmor -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg
     curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt' | tee /etc/apt/sources.list.d/caddy-stable.list
     apt-get update -y
@@ -811,7 +828,6 @@ install_caddy() {
     else
         mkdir -p /var/www/site
     fi
-    chmod -R 777 /var/www/site
 
     RANDOM_META_ID=$(openssl rand -hex 16)
     RANDOM_CLASS=$(openssl rand -hex 8)
@@ -827,6 +843,9 @@ install_caddy() {
 
     sed -i "1i /* $RANDOM_COMMENT */" /var/www/site/assets/style.css
     sed -i "1i // $RANDOM_COMMENT" /var/www/site/assets/main.js
+    chown -R root:root /var/www/site
+    find /var/www/site -type d -exec chmod 755 {} +
+    find /var/www/site -type f -exec chmod 644 {} +
 
     info "$(get_string "install_full_node_updating_caddy_config")"
     cp "/opt/remnasetup/data/caddy/caddyfile-node" /etc/caddy/Caddyfile
@@ -878,10 +897,24 @@ install_nginx_selfsteal() {
 
     sed -i "1i /* $RANDOM_COMMENT */" /var/www/site/assets/style.css
     sed -i "1i // $RANDOM_COMMENT" /var/www/site/assets/main.js
+    chown -R root:root /var/www/site
+    find /var/www/site -type d -exec chmod 755 {} +
+    find /var/www/site -type f -exec chmod 644 {} +
 
-    local base_domain
-    base_domain=$(echo "$DOMAIN" | awk -F. '{print $(NF-1)"."$NF}')
+    # Wildcard strictly for the entered domain: nl.example.com -> nl.example.com + *.nl.example.com
+    # (not *.example.com: a wildcard covers one level only, and the root zone is not ours to claim).
+    DOMAIN="${DOMAIN,,}"
+    DOMAIN="${DOMAIN#\*.}"
+    DOMAIN="${DOMAIN%.}"
+    local base_domain="$DOMAIN"
     local wildcard_domain="*.$base_domain"
+
+    local certbot_hooks=(--deploy-hook "systemctl try-reload-or-restart nginx")
+    if [[ "$CERT_METHOD" == "2" ]]; then
+        # standalone needs port 80; the post hook always starts nginx again, even if renewal fails
+        certbot_hooks=(--pre-hook "systemctl stop nginx" --post-hook "systemctl start nginx || true")
+    fi
+
 
     case $CERT_METHOD in
         1)
@@ -889,7 +922,7 @@ install_nginx_selfsteal() {
                 info "CF_API_KEY=***"
             else
                 while true; do
-                    question "$(get_string "install_nginx_node_enter_cf_token")"
+                    question_secret "$(get_string "install_nginx_node_enter_cf_token")"
                     CF_API_KEY="$REPLY"
                     if [[ -n "$CF_API_KEY" ]]; then break; fi
                     warn "$(get_string "install_nginx_node_token_empty")"
@@ -930,6 +963,8 @@ EOL
                 --email "$CF_EMAIL" \
                 --agree-tos \
                 --non-interactive \
+                --cert-name "$base_domain" \
+                "${certbot_hooks[@]}" \
                 --key-type ecdsa \
                 --elliptic-curve secp384r1 || {
                 error "$(get_string "install_nginx_node_cert_failed")"
@@ -957,6 +992,8 @@ EOL
                 --email "$LE_EMAIL" \
                 --agree-tos \
                 --non-interactive \
+                --cert-name "$base_domain" \
+                "${certbot_hooks[@]}" \
                 --key-type ecdsa \
                 --elliptic-curve secp384r1 || {
                 error "$(get_string "install_nginx_node_cert_failed")"
@@ -969,7 +1006,7 @@ EOL
                 info "GCORE_API_KEY=***"
             else
                 while true; do
-                    question "$(get_string "install_nginx_node_enter_gcore_token")"
+                    question_secret "$(get_string "install_nginx_node_enter_gcore_token")"
                     GCORE_API_KEY="$REPLY"
                     if [[ -n "$GCORE_API_KEY" ]]; then break; fi
                     warn "$(get_string "install_nginx_node_token_empty")"
@@ -1019,6 +1056,8 @@ EOL
                 --email "$LE_EMAIL" \
                 --agree-tos \
                 --non-interactive \
+                --cert-name "$base_domain" \
+                "${certbot_hooks[@]}" \
                 --key-type ecdsa \
                 --elliptic-curve secp384r1 || {
                 error "$(get_string "install_nginx_node_cert_failed")"
@@ -1030,15 +1069,7 @@ EOL
 
     success "$(get_string "install_nginx_node_cert_obtained")"
 
-    if ! crontab -u root -l 2>/dev/null | grep -q "/usr/bin/certbot renew"; then
-        local cron_command
-        if [ "$CERT_METHOD" == "2" ]; then
-            cron_command="systemctl stop nginx && /usr/bin/certbot renew --quiet && systemctl start nginx"
-        else
-            cron_command="/usr/bin/certbot renew --quiet && systemctl reload nginx"
-        fi
-        (crontab -u root -l 2>/dev/null; echo "0 5 * * 0 $cron_command") | crontab -u root -
-    fi
+    setup_certbot_auto_renewal
 
     cp "/opt/remnasetup/data/nginx/nginx-node.conf" /etc/nginx/nginx.conf
 
@@ -1070,25 +1101,16 @@ EOL
 
 install_remnanode() {
     info "$(get_string "install_full_node_installing_remnanode")"
-    chmod -R 777 /opt
+    # The compose file contains SECRET_KEY: root only (never chmod 777 /opt — cron runs
+    # scripts from /opt as root).
     mkdir -p /opt/remnanode
-
-    if [ -n "$SUDO_USER" ]; then
-        REAL_USER="$SUDO_USER"
-    elif [ -n "$USER" ] && [ "$USER" != "root" ]; then
-        REAL_USER="$USER"
-    else
-        REAL_USER=$(getent passwd 2>/dev/null | awk -F: '$3 >= 1000 && $3 < 65534 && $1 != "nobody" {print $1; exit}')
-        if [ -z "$REAL_USER" ]; then
-            REAL_USER="root"
-        fi
-    fi
-    
-    chown "$REAL_USER:$REAL_USER" /opt/remnanode
-    cd /opt/remnanode
+    chown root:root /opt/remnanode
+    chmod 700 /opt/remnanode
+    cd /opt/remnanode || exit 1
 
     info "$(get_string "install_full_node_using_standard_compose")"
     cp "/opt/remnasetup/data/docker/node-compose.yml" docker-compose.yml
+    chmod 600 docker-compose.yml
 
     sed -i "s|\$NODE_PORT|$NODE_PORT|g" docker-compose.yml
     sed -i "s|\$SECRET_KEY|$SECRET_KEY|g" docker-compose.yml
@@ -1109,7 +1131,7 @@ main() {
     request_data
 
     info "$(get_string "install_full_node_updating_packages")"
-    while fuser /var/lib/apt/lists/lock /var/lib/dpkg/lock /var/lib/dpkg/lock-frontend >/dev/null 2>&1; do
+    while command -v fuser >/dev/null 2>&1 && fuser /var/lib/apt/lists/lock /var/lib/dpkg/lock /var/lib/dpkg/lock-frontend >/dev/null 2>&1; do
         warn "apt is locked by another process, waiting..."
         sleep 3
     done
@@ -1132,7 +1154,12 @@ main() {
     fi
     
     if [[ "$SKIP_WEBSERVER" != "true" ]]; then
-        if [[ "$WEBSERVER" == "caddy" ]]; then
+        # "n" to "update the installed Caddy/Nginx?" keeps its config and site untouched
+        if [[ "$WEBSERVER" == "caddy" && "$SKIP_CADDY" == "true" ]]; then
+            info "Caddy: keeping the current configuration"
+        elif [[ "$WEBSERVER" == "nginx" && "$SKIP_NGINX" == "true" ]]; then
+            info "Nginx: keeping the current configuration"
+        elif [[ "$WEBSERVER" == "caddy" ]]; then
             if [[ "$UPDATE_CADDY" == "true" ]]; then
                 systemctl stop caddy
                 rm -f /etc/caddy/Caddyfile

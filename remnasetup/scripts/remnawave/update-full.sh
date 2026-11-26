@@ -7,15 +7,18 @@ source "/opt/remnasetup/scripts/common/languages.sh"
 update_all() {
     info "$(get_string update_full_updating)"
     
-    cd /opt/remnawave
+    cd /opt/remnawave || { error "/opt/remnawave not found"; exit 1; }
     docker compose pull
     docker compose down
     docker compose up -d
 
-    cd /opt/remnawave/subscription
-    docker compose pull
-    docker compose down
-    docker compose up -d
+    # the subscription page is optional
+    if [ -f /opt/remnawave/subscription/docker-compose.yml ]; then
+        cd /opt/remnawave/subscription || exit 1
+        docker compose pull
+        docker compose down
+        docker compose up -d
+    fi
     
     success "$(get_string update_full_complete)"
 }

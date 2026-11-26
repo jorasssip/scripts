@@ -6,7 +6,7 @@ source "/opt/remnasetup/scripts/common/languages.sh"
 
 update_panel() {
     info "$(get_string "update_node_updating")"
-    cd /opt/remnanode
+    cd /opt/remnanode || { error "/opt/remnanode not found"; exit 1; }
     docker compose pull
     docker compose down
     docker compose up -d

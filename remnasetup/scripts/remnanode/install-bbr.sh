@@ -16,9 +16,11 @@ check_bbr() {
 
 install_bbr() {
     info "$(get_string "install_bbr_installing")"
-    echo "net.core.default_qdisc=fq" | tee -a /etc/sysctl.conf
-    echo "net.ipv4.tcp_congestion_control=bbr" | tee -a /etc/sysctl.conf
-    sysctl -p
+    modprobe tcp_bbr 2>/dev/null || true
+    remove_legacy_sysctl_lines "net.core.default_qdisc=fq" "net.ipv4.tcp_congestion_control=bbr"
+    write_sysctl_conf 99-remnasetup-bbr.conf \
+        "net.core.default_qdisc = fq" \
+        "net.ipv4.tcp_congestion_control = bbr"
     success "$(get_string "install_bbr_installed")"
 }
 

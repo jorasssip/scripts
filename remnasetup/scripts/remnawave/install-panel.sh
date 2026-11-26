@@ -3,23 +3,22 @@
 source "/opt/remnasetup/scripts/common/languages.sh"
 source "/opt/remnasetup/scripts/common/colors.sh"
 source "/opt/remnasetup/scripts/common/functions.sh"
+source "/opt/remnasetup/scripts/common/panel.sh"
 
 REINSTALL_PANEL=false
+EXISTING_PANEL=false
 
+# Only asks — nothing is stopped or deleted here (see panel_teardown).
 check_component() {
-    if [ -f "/opt/remnawave/docker-compose.yml" ] && (cd /opt/remnawave && docker compose ps -q | grep -q "remnawave\|remnawave-db\|remnawave-redis") || [ -f "/opt/remnawave/.env" ]; then
+    if [ -f "/opt/remnawave/docker-compose.yml" ] && (cd /opt/remnawave && docker compose ps -q | grep -q .) || [ -f "/opt/remnawave/.env" ]; then
         info "$(get_string "install_panel_detected")"
         while true; do
             question "$(get_string "install_panel_reinstall")"
             REINSTALL="$REPLY"
             if [[ "$REINSTALL" == "y" || "$REINSTALL" == "Y" ]]; then
-                warn "$(get_string "install_panel_stopping")"
-                cd /opt/remnawave && docker compose down
-                docker rmi remnawave/backend:latest postgres:17 valkey/valkey:8.0.2-alpine 2>/dev/null || true
-                docker volume rm remnawave-db-data remnawave-redis-data 2>/dev/null || true
-                rm -f /opt/remnawave/.env
-                rm -f /opt/remnawave/docker-compose.yml
                 REINSTALL_PANEL=true
+                EXISTING_PANEL=true
+                panel_ask_wipe_db
                 break
             elif [[ "$REINSTALL" == "n" || "$REINSTALL" == "N" ]]; then
                 info "$(get_string "install_panel_reinstall_denied")"
@@ -37,52 +36,20 @@ check_component() {
 install_docker() {
     if ! command -v docker &> /dev/null; then
         info "$(get_string "install_panel_installing_docker")"
-        curl -fsSL https://get.docker.com -o get-docker.sh
-        sh get-docker.sh
-        rm get-docker.sh
+        curl -fsSL https://get.docker.com | sh || {
+            error "Docker installation failed"
+            exit 1
+        }
     fi
-}
-
-generate_64() {
-    openssl rand -hex 64
-}
-
-generate_24() {
-    openssl rand -hex 24
-}
-
-generate_login() {
-    tr -dc 'a-zA-Z' < /dev/urandom | head -c 15
 }
 
 install_panel() {
     if [ "$REINSTALL_PANEL" = true ]; then
+        if [ "$EXISTING_PANEL" = true ]; then
+            panel_teardown
+        fi
         info "$(get_string "install_panel_installing")"
-        mkdir -p /opt/remnawave
-        cd /opt/remnawave
-
-        cp "/opt/remnasetup/data/docker/panel.env" .env
-        cp "/opt/remnasetup/data/docker/panel-compose.yml" docker-compose.yml
-
-        APP_SECRET=$(generate_64)
-        METRICS_USER=$(generate_login)
-        METRICS_PASS=$(generate_64)
-        WEBHOOK_SECRET_HEADER=$(generate_64)
-        DB_USER=$(generate_login)
-        DB_PASSWORD=$(generate_24)
-
-        sed -i "s|\$PANEL_DOMAIN|$PANEL_DOMAIN|g" .env
-        sed -i "s|\$PANEL_PORT|$PANEL_PORT|g" .env
-        sed -i "s|\$DB_USER|$DB_USER|g" .env
-        sed -i "s|\$DB_PASSWORD|$DB_PASSWORD|g" .env
-        sed -i "s|\$APP_SECRET|$APP_SECRET|g" .env
-        sed -i "s|\$SUB_DOMAIN|$SUB_DOMAIN|g" .env
-        sed -i "s|\$METRICS_USER|$METRICS_USER|g" .env
-        sed -i "s|\$METRICS_PASS|$METRICS_PASS|g" .env
-        sed -i "s|\$WEBHOOK_SECRET_HEADER|$WEBHOOK_SECRET_HEADER|g" .env
-
-        sed -i "s|\$PANEL_PORT|$PANEL_PORT|g" docker-compose.yml
-
+        panel_write_files
         docker compose up -d
     fi
 }
@@ -117,9 +84,7 @@ main() {
         warn "$(get_string "install_panel_domain_empty")"
     done
 
-    question "$(get_string "install_panel_enter_panel_port")"
-    PANEL_PORT="$REPLY"
-    PANEL_PORT=${PANEL_PORT:-3000}
+    panel_ask_port
 
     if ! check_docker; then
         install_docker

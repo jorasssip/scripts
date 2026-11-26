@@ -8,57 +8,51 @@ BACKUP_DIR="/opt/backups"
 WORK_DIR="$BACKUP_DIR/restore_work"
 DATE=$(date +%F_%H-%M-%S)
 DB_VOLUME="remnawave-db-data"
-REDIS_VOLUME="remnawave-redis-data"
 REMWAVE_DIR="/opt/remnawave"
 PANEL_CONTAINER="remnawave"
 DB_CONTAINER="remnawave-db"
 
 info "$(get_string "restore_start")"
 
+# Documents (backup archives) the user sent or forwarded to the bot in CHAT_ID.
+# getUpdates has no chat filter (the old ?chat_id= was ignored) and keeps updates for
+# 24 hours; the old code looked at only 5 updates and joined all names into one line.
+telegram_documents_json() {
+    local bot_token=$1 chat_id=$2
+    curl -fsS --max-time 30 "https://api.telegram.org/bot${bot_token}/getUpdates?limit=100" |
+        jq -c --arg chat "$chat_id" '[.result[] | (.message // .channel_post) | select(. != null)
+            | select((.chat.id | tostring) == $chat) | select(.document != null) | .document]'
+}
+
 get_telegram_backups() {
-    local bot_token=$1
-    local chat_id=$2
-    local temp_file="/tmp/telegram_backups.json"
-
-    curl -s "https://api.telegram.org/bot${bot_token}/getUpdates?chat_id=${chat_id}&limit=5" > "$temp_file"
-
-    local backups=()
-    while IFS= read -r line; do
-        if [[ $line =~ remnawave-backup-[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{2}-[0-9]{2}-[0-9]{2}\.7z ]]; then
-            backups+=("$line")
-        fi
-    done < <(jq -r '.result[].message.document.file_name' "$temp_file" 2>/dev/null)
-    
-    rm -f "$temp_file"
-    echo "${backups[@]}"
+    local bot_token=$1 chat_id=$2
+    telegram_documents_json "$bot_token" "$chat_id" 2>/dev/null |
+        jq -r '.[].file_name // empty' |
+        grep -E '^remnawave-backup-[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{2}-[0-9]{2}-[0-9]{2}\.7z$' |
+        sort -u
 }
 
 download_telegram_backup() {
-    local bot_token=$1
-    local chat_id=$2
-    local file_name=$3
-    local temp_file="/tmp/telegram_file.json"
-
-    curl -s "https://api.telegram.org/bot${bot_token}/getUpdates?chat_id=${chat_id}&limit=5" > "$temp_file"
-    local file_id=$(jq -r --arg name "$file_name" '.result[].message.document | select(.file_name == $name) | .file_id' "$temp_file")
-    
-    if [ -n "$file_id" ]; then
-        local file_path=$(curl -s "https://api.telegram.org/bot${bot_token}/getFile?file_id=${file_id}" | jq -r '.result.file_path')
-        curl -s "https://api.telegram.org/file/bot${bot_token}/${file_path}" -o "$BACKUP_DIR/$file_name"
-        rm -f "$temp_file"
-        return 0
-    fi
-    
-    rm -f "$temp_file"
-    return 1
+    local bot_token=$1 chat_id=$2 file_name=$3 file_id file_path
+    file_id=$(telegram_documents_json "$bot_token" "$chat_id" 2>/dev/null |
+        jq -r --arg name "$file_name" '[.[] | select(.file_name == $name)] | last | .file_id // empty')
+    [ -n "$file_id" ] || return 1
+    # Bot API can only download files up to 20 MB
+    file_path=$(curl -fsS "https://api.telegram.org/bot${bot_token}/getFile?file_id=${file_id}" | jq -r '.result.file_path // empty')
+    [ -n "$file_path" ] || return 1
+    curl -fsS "https://api.telegram.org/file/bot${bot_token}/${file_path}" -o "$BACKUP_DIR/$file_name" || return 1
+    [ -s "$BACKUP_DIR/$file_name" ]
 }
 
+# y = local, n = Telegram (the old code compared the answer with "telegram", so the
+# Telegram branch was unreachable and "n" silently restored from local files)
 while true; do
     question "$(get_string "restore_select_source")"
-    SOURCE="$REPLY"
-    if [[ "$SOURCE" == "y" || "$SOURCE" == "Y" ]]; then
+    if [[ "$REPLY" == "y" || "$REPLY" == "Y" ]]; then
+        SOURCE="local"
         break
-    elif [[ "$SOURCE" == "n" || "$SOURCE" == "N" ]]; then
+    elif [[ "$REPLY" == "n" || "$REPLY" == "N" ]]; then
+        SOURCE="telegram"
         break
     else
         warn "$(get_string "restore_please_answer_yn")"
@@ -66,9 +60,16 @@ while true; do
 done
 
 mkdir -p "$BACKUP_DIR"
+chmod 700 "$BACKUP_DIR"
 
 if [ "$SOURCE" = "telegram" ]; then
-    question "$(get_string "restore_enter_bot_token")"
+    if ! command -v jq &>/dev/null; then
+        apt-get update -y >/dev/null && apt-get install -y jq >/dev/null || {
+            error "jq is required for restoring from Telegram"
+            exit 1
+        }
+    fi
+    question_secret "$(get_string "restore_enter_bot_token")"
     BOT_TOKEN="$REPLY"
     
     question "$(get_string "restore_enter_chat_id")"
@@ -149,7 +150,7 @@ else
 fi
 
 while true; do
-    question "$(get_string "restore_enter_password")"
+    question_secret "$(get_string "restore_enter_password")"
     PASSWORD="$REPLY"
     if [ ${#PASSWORD} -ge 8 ]; then
         break
@@ -215,11 +216,28 @@ if [ -f "$REMWAVE_DIR/.env" ] && [ -f "$REMWAVE_DIR/docker-compose.yml" ]; then
     CURRENT_DB_USER=$(grep -E '^POSTGRES_USER=' "$REMWAVE_DIR/.env" | head -1 | cut -d'=' -f2- | tr -d '"' | tr -d "'" | xargs)
     CURRENT_DB_USER=${CURRENT_DB_USER:-postgres}
 
-    if docker ps --format '{{.Names}}' | grep -qw "$DB_CONTAINER"; then
-        docker exec "$DB_CONTAINER" pg_dumpall -c -U "$CURRENT_DB_USER" 2>/dev/null | gzip -9 > "$RESERVE_TMP/remnawave-db-$DATE.sql.gz"
+    # The current database is deleted below, so the safety dump must really exist.
+    RESERVE_OK=true
+    if docker ps --format '{{.Names}}' | grep -qx "$DB_CONTAINER"; then
+        docker exec "$DB_CONTAINER" pg_dumpall -c -U "$CURRENT_DB_USER" | gzip -9 > "$RESERVE_TMP/remnawave-db-$DATE.sql.gz"
+        if [ "${PIPESTATUS[0]}" -ne 0 ] || [ ! -s "$RESERVE_TMP/remnawave-db-$DATE.sql.gz" ]; then
+            RESERVE_OK=false
+        fi
+    elif docker volume inspect "$DB_VOLUME" >/dev/null 2>&1; then
+        # database volume exists, but the container is not running: nothing can be dumped
+        RESERVE_OK=false
     fi
 
-    (cd "$RESERVE_TMP" && 7z a -t7z -m0=lzma2 -mx=9 -mfb=273 -md=64m -ms=on -p"$PASSWORD" "$BACKUP_DIR/$RESERVE_ARCHIVE" . >/dev/null 2>&1)
+    (cd "$RESERVE_TMP" && 7z a -t7z -m0=lzma2 -mx=9 -mfb=273 -md=64m -ms=on -p"$PASSWORD" "$BACKUP_DIR/$RESERVE_ARCHIVE" . >/dev/null 2>&1) || RESERVE_OK=false
+
+    if [ "$RESERVE_OK" != true ]; then
+        error "$(get_string "panel_db_dump_failed")"
+        question "$(get_string "panel_db_dump_failed_continue")"
+        if [[ "$REPLY" != "y" && "$REPLY" != "Y" ]]; then
+            rm -rf "$WORK_DIR"
+            exit 1
+        fi
+    fi
 
     if [ "$SOURCE" = "telegram" ] && [ -f "$BACKUP_DIR/$RESERVE_ARCHIVE" ]; then
         curl -F "chat_id=$CHAT_ID" \
@@ -237,7 +255,7 @@ if [ -d "$REMWAVE_DIR" ]; then
 fi
 
 info "$(get_string "restore_removing_old_data")"
-docker volume rm $DB_VOLUME $REDIS_VOLUME 2>/dev/null || true
+docker volume rm "$DB_VOLUME" 2>/dev/null || true
 rm -f "$REMWAVE_DIR/.env" "$REMWAVE_DIR/docker-compose.yml"
 
 cp "$ENV_FILE" "$REMWAVE_DIR/"
@@ -267,12 +285,23 @@ if [ -n "$SQL_DUMP_FILE" ]; then
     fi
 
     info "$(get_string "restore_restoring_database")"
-    gunzip -c "$SQL_DUMP_FILE" | docker exec -i "$DB_CONTAINER" psql -q -U "$NEW_DB_USER" -d postgres >/dev/null 2>"$WORK_DIR/restore_errors.log"
+    # psql exits 0 even when statements fail; keep the log and report errors instead of
+    # deleting it together with WORK_DIR. (A few "role already exists" / "current user
+    # cannot be dropped" errors from pg_dumpall -c are expected and harmless.)
+    RESTORE_LOG="$BACKUP_DIR/restore-$DATE.log"
+    gunzip -c "$SQL_DUMP_FILE" | docker exec -i "$DB_CONTAINER" psql -q -U "$NEW_DB_USER" -d postgres >/dev/null 2>"$RESTORE_LOG"
     if [ "${PIPESTATUS[1]}" -ne 0 ]; then
         error "$(get_string "restore_db_restore_error")"
-        [ -f "$WORK_DIR/restore_errors.log" ] && tail -n 20 "$WORK_DIR/restore_errors.log"
+        tail -n 20 "$RESTORE_LOG"
         rm -rf "$WORK_DIR"
         read -n 1 -s -r -p "$(get_string "restore_press_key")"; exit 1
+    fi
+    RESTORE_ERRORS=$(grep -c 'ERROR:' "$RESTORE_LOG" 2>/dev/null || true)
+    if [ "${RESTORE_ERRORS:-0}" -gt 0 ]; then
+        warn "psql reported $RESTORE_ERRORS error(s), see $RESTORE_LOG:"
+        grep 'ERROR:' "$RESTORE_LOG" | sort | uniq -c | sort -rn | head -n 10
+    else
+        rm -f "$RESTORE_LOG"
     fi
 else
     info "$(get_string "restore_starting_containers")"

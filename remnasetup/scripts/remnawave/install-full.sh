@@ -3,10 +3,14 @@
 source "/opt/remnasetup/scripts/common/colors.sh"
 source "/opt/remnasetup/scripts/common/functions.sh"
 source "/opt/remnasetup/scripts/common/languages.sh"
+source "/opt/remnasetup/scripts/common/panel.sh"
 
 REINSTALL_PANEL=false
 REINSTALL_CADDY=false
+EXISTING_PANEL=false
+EXISTING_CADDY=false
 
+# Only asks — destructive steps run in install_components after all input is collected.
 check_component() {
     local component=$1
     local path=$2
@@ -14,21 +18,15 @@ check_component() {
 
     case $component in
         "panel")
-            if [ -f "$path/docker-compose.yml" ] && (cd "$path" && docker compose ps -q | grep -q "remnawave") || [ -f "$env_file" ]; then
+            if [ -f "$path/docker-compose.yml" ] && (cd "$path" && docker compose ps -q | grep -q .) || [ -f "$env_file" ]; then
                 info "$(get_string "install_full_detected")"
                 while true; do
                     question "$(get_string "install_full_reinstall")"
                     REINSTALL="$REPLY"
                     if [[ "$REINSTALL" == "y" || "$REINSTALL" == "Y" ]]; then
-                        warn "$(get_string "install_full_stopping")"
-                        cd "$path" && docker compose down
-                        docker rmi remnawave/panel:latest 2>/dev/null || true
-                        docker rmi remnawave/redis:latest 2>/dev/null || true
-                        docker rmi remnawave/postgres:latest 2>/dev/null || true
-                        docker volume rm remnawave-db-data remnawave-redis-data 2>/dev/null || true
-                        rm -f "$env_file"
-                        rm -f "$path/docker-compose.yml"
                         REINSTALL_PANEL=true
+                        EXISTING_PANEL=true
+                        panel_ask_wipe_db
                         break
                     elif [[ "$REINSTALL" == "n" || "$REINSTALL" == "N" ]]; then
                         info "$(get_string "install_full_reinstall_denied")"
@@ -49,16 +47,8 @@ check_component() {
                     question "$(get_string "install_full_caddy_reinstall")"
                     REINSTALL="$REPLY"
                     if [[ "$REINSTALL" == "y" || "$REINSTALL" == "Y" ]]; then
-                        warn "$(get_string "install_full_stopping")"
-                        if [ -f "$path/docker-compose.yml" ]; then
-                            cd "$path" && docker compose down
-                        fi
-                        if docker ps -a --format '{{.Names}}' | grep -q "remnawave-caddy\|caddy"; then
-                            docker rmi caddy:2.9 2>/dev/null || true
-                        fi
-                        rm -f "$path/Caddyfile"
-                        rm -f "$path/docker-compose.yml"
                         REINSTALL_CADDY=true
+                        EXISTING_CADDY=true
                         break
                     elif [[ "$REINSTALL" == "n" || "$REINSTALL" == "N" ]]; then
                         info "$(get_string "install_full_caddy_reinstall_denied")"
@@ -78,62 +68,30 @@ check_component() {
 install_docker() {
     if ! command -v docker &> /dev/null; then
         info "$(get_string "install_full_installing_docker")"
-        curl -fsSL https://get.docker.com | sh
+        curl -fsSL https://get.docker.com | sh || {
+            error "Docker installation failed"
+            exit 1
+        }
     fi
 }
 
-generate_64() {
-    openssl rand -hex 64
-}
-
-generate_24() {
-    openssl rand -hex 24
-}
-
-generate_login() {
-    tr -dc 'a-zA-Z' < /dev/urandom | head -c 15
-}
-
-
-
 install_components() {
     if [ "$REINSTALL_PANEL" = true ]; then
+        if [ "$EXISTING_PANEL" = true ]; then
+            panel_teardown
+        fi
         info "$(get_string "install_full_installing")"
-        mkdir -p /opt/remnawave
-        cd /opt/remnawave
-
-        cp "/opt/remnasetup/data/docker/panel.env" .env
-        cp "/opt/remnasetup/data/docker/panel-compose.yml" docker-compose.yml
-
-        APP_SECRET=$(generate_64)
-        METRICS_USER=$(generate_login)
-        METRICS_PASS=$(generate_64)
-        WEBHOOK_SECRET_HEADER=$(generate_64)
-        DB_USER=$(generate_login)
-        DB_PASSWORD=$(generate_24)
-
-        export DB_USER
-        export DB_PASSWORD
-
-        sed -i "s|\$PANEL_DOMAIN|$PANEL_DOMAIN|g" .env
-        sed -i "s|\$PANEL_PORT|$PANEL_PORT|g" .env
-        sed -i "s|\$METRICS_USER|$METRICS_USER|g" .env
-        sed -i "s|\$METRICS_PASS|$METRICS_PASS|g" .env
-        sed -i "s|\$DB_USER|$DB_USER|g" .env
-        sed -i "s|\$DB_PASSWORD|$DB_PASSWORD|g" .env
-        sed -i "s|\$APP_SECRET|$APP_SECRET|g" .env
-        sed -i "s|\$SUB_DOMAIN|$SUB_DOMAIN|g" .env
-        sed -i "s|\$WEBHOOK_SECRET_HEADER|$WEBHOOK_SECRET_HEADER|g" .env
-
-        sed -i "s|\$PANEL_PORT|$PANEL_PORT|g" docker-compose.yml
-
+        panel_write_files
         docker compose up -d
     fi
 
     if [ "$REINSTALL_CADDY" = true ]; then
+        if [ "$EXISTING_CADDY" = true ] && [ -f /opt/remnawave/caddy/docker-compose.yml ]; then
+            (cd /opt/remnawave/caddy && docker compose down) || true
+        fi
         info "$(get_string "install_full_installing_caddy")"
         mkdir -p /opt/remnawave/caddy
-        cd /opt/remnawave/caddy
+        cd /opt/remnawave/caddy || exit 1
 
         cp "/opt/remnasetup/data/caddy/caddyfile" Caddyfile
         cp "/opt/remnasetup/data/docker/caddy-compose.yml" docker-compose.yml
@@ -155,8 +113,6 @@ check_docker() {
     fi
 }
 
-
-
 show_panel_info() {
     echo ""
     echo -e "${MAGENTA}────────────────────────────────────────────────────────────${RESET}"
@@ -165,9 +121,25 @@ show_panel_info() {
 
     echo -e "${BOLD_GREEN}$(get_string "install_full_panel_url")${RESET} ${BLUE}https://${PANEL_DOMAIN}${RESET}"
 
-    
     echo -e "${MAGENTA}────────────────────────────────────────────────────────────${RESET}"
     echo ""
+}
+
+ask_domain() { # prompt_key default -> REPLY
+    local key="$1" def="$2" value
+    while true; do
+        if [[ -n "$def" ]]; then
+            question "$(get_string "$key") [$def]"
+        else
+            question "$(get_string "$key")"
+        fi
+        value="${REPLY:-$def}"
+        if [[ -n "$value" ]]; then
+            REPLY="$value"
+            return 0
+        fi
+        warn "$(get_string "install_full_domain_empty")"
+    done
 }
 
 main() {
@@ -180,27 +152,17 @@ main() {
         exit 0
     fi
 
-    while true; do
-        question "$(get_string "install_full_enter_panel_domain")"
-        PANEL_DOMAIN="$REPLY"
-        if [[ -n "$PANEL_DOMAIN" ]]; then
-            break
-        fi
-        warn "$(get_string "install_full_domain_empty")"
-    done
+    # Defaults from the current installation (important when only Caddy is reinstalled:
+    # a different port here would make Caddy proxy to nothing).
+    ask_domain "install_full_enter_panel_domain" "$(env_value /opt/remnawave/.env PANEL_DOMAIN)"
+    PANEL_DOMAIN="$REPLY"
 
-    while true; do
-        question "$(get_string "install_full_enter_sub_domain")"
+    if [ "$REINSTALL_PANEL" = true ]; then
+        ask_domain "install_full_enter_sub_domain" "$(env_value /opt/remnawave/.env SUB_PUBLIC_DOMAIN)"
         SUB_DOMAIN="$REPLY"
-        if [[ -n "$SUB_DOMAIN" ]]; then
-            break
-        fi
-        warn "$(get_string "install_full_domain_empty")"
-    done
+    fi
 
-    question "$(get_string "install_full_enter_panel_port")"
-    PANEL_PORT="$REPLY"
-    PANEL_PORT=${PANEL_PORT:-3000}
+    panel_ask_port
 
     if ! check_docker; then
         install_docker
@@ -210,7 +172,7 @@ main() {
     success "$(get_string "install_full_complete")"
 
     show_panel_info
-    
+
     read -n 1 -s -r -p "$(get_string "install_full_press_key")"
     exit 0
 }

@@ -4,7 +4,7 @@
 
 ## ⭐ Меню — все скрипты в одном
 
-Цветное меню со статусом сервера: выберите один скрипт или сразу несколько (`1 4 5`, `1-3`, `a` — быстрая настройка ноды: swap + IPv6 + ufw + fail2ban). Меню заранее спросит все параметры (Enter — значение по умолчанию), покажет очередь, после подтверждения выполнит в правильном порядке (swap → IPv6 → netplan → ufw → fail2ban) и выведет итог. Скрипты каждый раз скачиваются свежими, весь вывод пишется в `/var/log/jorasssip-scripts/`.
+Цветное меню со статусом сервера: выберите один скрипт или сразу несколько (`1 4 5`, `1-3`, `a` — быстрая настройка ноды: swap + IPv6 + ufw + fail2ban). Меню заранее спросит все параметры (Enter — значение по умолчанию), покажет очередь, после подтверждения выполнит в правильном порядке (swap → IPv6 → netplan → ufw → fail2ban → RemnaSetup) и выведет итог. Пункт 6 открывает меню RemnaSetup. Скрипты каждый раз скачиваются свежими, весь вывод пишется в `/var/log/jorasssip-scripts/`.
 
 ```bash
 bash <(curl -fsSL raw.githubusercontent.com/jorasssip/scripts/main/menu.sh)
@@ -78,6 +78,14 @@ curl -fsSL https://raw.githubusercontent.com/jorasssip/scripts/main/netplan-prim
 
 Подробности — в репозитории [netplan-primary-ip](https://github.com/jorasssip/netplan-primary-ip).
 
+## RemnaSetup
+
+Установка и обновление панели **Remnawave** (с Caddy, страницей подписок, бэкапами в Telegram/S3) и ноды **Remnanode** (Caddy или Nginx self-steal, BBR, WARP, IPv6). Исправленный форк [Capybara-z/RemnaSetup](https://github.com/Capybara-z/RemnaSetup); среди прочего wildcard-сертификат для ноды выпускается строго на введённый домен (`nl.domain.com` → `*.nl.domain.com`), а переустановка панели не удаляет базу без спроса. Полный список изменений — в [remnasetup/README.md](remnasetup/README.md).
+
+```bash
+bash <(curl -fsSL raw.githubusercontent.com/jorasssip/scripts/main/remnasetup.sh)
+```
+
 ## Автор
 
-[jorasssip](https://github.com/jorasssip). Лицензия: [MIT](LICENSE).
+[jorasssip](https://github.com/jorasssip). Лицензия: [MIT](LICENSE). RemnaSetup — © 2024 Capybara, MIT ([remnasetup/LICENSE](remnasetup/LICENSE)).

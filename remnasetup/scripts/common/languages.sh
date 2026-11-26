@@ -1090,6 +1090,28 @@ LANG_STRINGS["ru_ipv6_disable_confirm"]="Хотите отключить IPv6? (
 LANG_STRINGS["ru_ipv6_enable_confirm"]="Хотите включить IPv6? (y/n):"
 LANG_STRINGS["ru_ipv6_operation_cancelled"]="Операция отменена"
 
+# jorasssip/scripts fixes
+LANG_STRINGS["en_install_full_installing_docker"]="Installing Docker..."
+LANG_STRINGS["ru_install_full_installing_docker"]="Установка Docker..."
+LANG_STRINGS["en_panel_wipe_db_warning"]="An existing Remnawave database was found (users, nodes, settings)."
+LANG_STRINGS["ru_panel_wipe_db_warning"]="Найдена существующая база Remnawave (пользователи, ноды, настройки)."
+LANG_STRINGS["en_panel_wipe_db_question"]="Delete the database and start from scratch? A dump is made first (y/N):"
+LANG_STRINGS["ru_panel_wipe_db_question"]="Удалить базу и начать с нуля? Перед удалением будет сделан дамп (y/N):"
+LANG_STRINGS["en_panel_keep_db_info"]="The database is kept: existing credentials and secrets will be reused."
+LANG_STRINGS["ru_panel_keep_db_info"]="База сохраняется: будут использованы текущие учётные данные и секреты."
+LANG_STRINGS["en_panel_keep_db_no_credentials"]="Cannot keep the database: POSTGRES_USER/POSTGRES_PASSWORD not found in /opt/remnawave/.env"
+LANG_STRINGS["ru_panel_keep_db_no_credentials"]="Нельзя сохранить базу: в /opt/remnawave/.env нет POSTGRES_USER/POSTGRES_PASSWORD"
+LANG_STRINGS["en_panel_db_dump_created"]="Database dump saved"
+LANG_STRINGS["ru_panel_db_dump_created"]="Дамп базы сохранён"
+LANG_STRINGS["en_panel_db_dump_failed"]="Could not dump the current database."
+LANG_STRINGS["ru_panel_db_dump_failed"]="Не удалось сделать дамп текущей базы."
+LANG_STRINGS["en_panel_db_dump_failed_continue"]="Delete the database WITHOUT a backup? (y/N):"
+LANG_STRINGS["ru_panel_db_dump_failed_continue"]="Удалить базу БЕЗ резервной копии? (y/N):"
+LANG_STRINGS["en_panel_port_invalid"]="Port must be 1-65535 and not 3001 (metrics) or 6767 (database)"
+LANG_STRINGS["ru_panel_port_invalid"]="Порт должен быть 1-65535 и не 3001 (метрики) или 6767 (база)"
+LANG_STRINGS["en_panel_enter_port"]="Enter panel port [%s]:"
+LANG_STRINGS["ru_panel_enter_port"]="Введите порт панели [%s]:"
+
 get_string() {
     local key="$1"
     local lang_key="${LANGUAGE}_${key}"

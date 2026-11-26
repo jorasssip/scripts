@@ -101,24 +101,14 @@ check_remnanode() {
 
 install_remnanode() {
     info "$(get_string "install_node_installing")"
-    chmod -R 777 /opt
+    # The compose file contains SECRET_KEY: root only (never chmod 777 /opt).
     mkdir -p /opt/remnanode
-
-    if [ -n "$SUDO_USER" ]; then
-        REAL_USER="$SUDO_USER"
-    elif [ -n "$USER" ] && [ "$USER" != "root" ]; then
-        REAL_USER="$USER"
-    else
-        REAL_USER=$(getent passwd 2>/dev/null | awk -F: '$3 >= 1000 && $3 < 65534 && $1 != "nobody" {print $1; exit}')
-        if [ -z "$REAL_USER" ]; then
-            REAL_USER="root"
-        fi
-    fi
-    
-    chown "$REAL_USER:$REAL_USER" /opt/remnanode
-    cd /opt/remnanode
+    chown root:root /opt/remnanode
+    chmod 700 /opt/remnanode
+    cd /opt/remnanode || exit 1
 
     cp "/opt/remnasetup/data/docker/node-compose.yml" docker-compose.yml
+    chmod 600 docker-compose.yml
 
     sed -i "s|\$NODE_PORT|$NODE_PORT|g" docker-compose.yml
     sed -i "s|\$SECRET_KEY|$SECRET_KEY|g" docker-compose.yml
@@ -131,16 +121,10 @@ install_remnanode() {
 }
 
 main() {
-    if check_remnanode; then
-        if [ -d /opt/remnanode ]; then
-            cd /opt/remnanode || cd /
-            docker compose down 2>/dev/null || true
-            rm -f /opt/remnanode/.env
-        fi
-    fi
+    check_remnanode
 
     if [[ -n "$NODE_PORT" ]]; then
-        if [[ "$NODE_PORT" =~ ^[0-9]+$ ]]; then
+        if is_valid_port "$NODE_PORT"; then
             info "NODE_PORT=$NODE_PORT"
         else
             error "$(get_string "install_node_port_must_be_number")"
@@ -155,7 +139,7 @@ main() {
                 question "$(get_string "install_node_enter_app_port")"
                 NODE_PORT="$REPLY"
                 NODE_PORT=${NODE_PORT:-3001}
-                if [[ "$NODE_PORT" =~ ^[0-9]+$ ]]; then
+                if is_valid_port "$NODE_PORT"; then
                     break
                 fi
                 warn "$(get_string "install_node_port_must_be_number")"
@@ -185,6 +169,13 @@ main() {
     fi
 
     setup_logs_and_logrotate
+
+    # Stop the running node only now that all input is collected (an aborted or failed
+    # prompt must not leave the node down).
+    if [ -f /opt/remnanode/docker-compose.yml ]; then
+        (cd /opt/remnanode && docker compose down 2>/dev/null) || true
+        rm -f /opt/remnanode/.env
+    fi
 
     install_remnanode
 

@@ -142,13 +142,20 @@ install_subscription() {
 
         if [ "$INSTALL_WITH_PANEL" = true ]; then
             cd /opt/remnawave
+            # The panel reads SUB_PUBLIC_DOMAIN (docs.rw: "change SUB_PUBLIC_DOMAIN to your
+            # subscription page domain"); the old code edited a non-existent SUB_DOMAIN key.
             if [ -f ".env" ]; then
-                sed -i "s|SUB_DOMAIN=.*|SUB_DOMAIN=$SUB_DOMAIN|g" .env
+                if grep -q '^SUB_PUBLIC_DOMAIN=' .env; then
+                    sed -i "s|^SUB_PUBLIC_DOMAIN=.*|SUB_PUBLIC_DOMAIN=$SUB_DOMAIN|" .env
+                else
+                    echo "SUB_PUBLIC_DOMAIN=$SUB_DOMAIN" >> .env
+                fi
             fi
 
             update_caddyfile_with_subscription
 
-            docker compose down && docker compose up -d 2>/dev/null || true
+            # restart only the backend so it picks up the new SUB_PUBLIC_DOMAIN
+            (docker compose down remnawave && docker compose up -d) 2>/dev/null || true
         else
             sed -i '/networks:/d' docker-compose.yml
             sed -i '/- remnawave-network/d' docker-compose.yml
