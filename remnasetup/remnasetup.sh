@@ -199,6 +199,7 @@ draw_selfsteal_rows() {
             days=$(( ( $(date -d "$end" +%s 2>/dev/null || echo 0) - $(date +%s) ) / 86400 ))
             if ((days > 14)); then color="$GRN"; elif ((days > 0)); then color="$YLW"; else color="$RED"; fi
             row "$color" "$(t "Сертификат" "Certificate")" "$(t "ещё $days дн" "$days days left") ${GRY}· $(openssl x509 -noout -ext subjectAltName -in "$cert" 2>/dev/null | grep -oE 'DNS:[^,]+' | sed 's/DNS://' | paste -sd' ' -)"
+            draw_renewal_row "$(basename "$(dirname "$cert")")"
         else
             row "$RED" "$(t "Сертификат" "Certificate")" "$(t "файл не найден" "file not found"): ${cert:-?}"
         fi
@@ -211,7 +212,11 @@ draw_selfsteal_rows() {
         else
             row "$RED" "Self-steal" "Caddy $(t "не запущен" "is not running") · $dom"
         fi
-        row "$GRN" "$(t "Сертификат" "Certificate")" "$(t "выпускает и продлевает Caddy" "issued and renewed by Caddy")"
+        if ufw_is_active && ! ufw_port80_allowed; then
+            row "$YLW" "$(t "Сертификат" "Certificate")" "$(t "80/tcp закрыт в ufw — Caddy не сможет выпустить/продлить" "80/tcp is closed in ufw — Caddy cannot issue/renew")"
+        else
+            row "$GRN" "$(t "Сертификат" "Certificate")" "$(t "выпускает и продлевает Caddy (HTTP-01, порт 80)" "issued and renewed by Caddy (HTTP-01, port 80)")"
+        fi
     else
         row "$GRY" "Self-steal" "$(t "не настроен (Caddy или Nginx)" "not configured (Caddy or Nginx)")"
         return
@@ -226,6 +231,28 @@ draw_selfsteal_rows() {
             row "$RED" "$(t "Сайт-заглушка" "Decoy site")" "$(t "не отвечает" "no response") (${code:-000})"
         fi
     fi
+}
+
+# How the certbot lineage renews, and whether ufw would block it.
+draw_renewal_row() {
+    local conf="/etc/letsencrypt/renewal/$1.conf" auth
+    [ -f "$conf" ] || return 0
+    auth=$(awk -F' = ' '$1 == "authenticator" { print $2; exit }' "$conf")
+    case "$auth" in
+        dns-*)
+            row "$GRN" "$(t "Продление" "Renewal")" "DNS-01 (${auth#dns-}) · certbot.timer ${GRY}· $(t "порт 80 не нужен" "no port 80 needed")"
+            ;;
+        standalone)
+            if [ -x /etc/letsencrypt/renewal-hooks/pre/remnasetup-acme ]; then
+                row "$GRN" "$(t "Продление" "Renewal")" "HTTP-01 · certbot.timer ${GRY}· $(t "хук открывает 80/tcp в ufw на время проверки" "hook opens 80/tcp in ufw for the check")"
+            elif ufw_is_active && ! ufw_port80_allowed; then
+                row "$YLW" "$(t "Продление" "Renewal")" "HTTP-01 · $(t "80/tcp закрыт в ufw — продление упадёт, переустановите Nginx self-steal" "80/tcp closed in ufw — renewal will fail, reinstall Nginx self-steal")"
+            else
+                row "$GRN" "$(t "Продление" "Renewal")" "HTTP-01 · certbot.timer"
+            fi
+            ;;
+        *) row "$GRY" "$(t "Продление" "Renewal")" "${auth:-?}" ;;
+    esac
 }
 
 draw_warp_row() {

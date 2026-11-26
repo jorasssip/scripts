@@ -126,8 +126,8 @@ main() {
         fi
         echo ""
         info "$(get_string "install_nginx_node_cert_method_prompt")"
-        echo -e "${BLUE}1. Cloudflare DNS-01 (wildcard)${RESET}"
-        echo -e "${BLUE}2. HTTP-01 / standalone${RESET}"
+        echo -e "${BLUE}1. Cloudflare DNS-01 (wildcard) — $([ "$LANGUAGE" = en ] && echo "recommended: no port 80 needed" || echo "рекомендуется: порт 80 не нужен")${RESET}"
+        echo -e "${BLUE}2. HTTP-01 / standalone — $([ "$LANGUAGE" = en ] && echo "80/tcp is opened in ufw only for the check" || echo "80/tcp в ufw открывается только на время проверки")${RESET}"
         echo -e "${BLUE}3. Gcore DNS-01 (wildcard)${RESET}"
         echo ""
         while true; do

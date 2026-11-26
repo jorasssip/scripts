@@ -64,11 +64,53 @@ write_sysctl_conf() {
     sysctl -q -p "$file" >/dev/null 2>&1 || true
 }
 
+ACME_HOOK="/usr/local/sbin/remnasetup-acme-hook"
+
+# Install remnasetup-acme-hook and link it into certbot's renewal-hooks directories: every
+# renewal of a standalone (HTTP-01) certificate then opens 80/tcp in ufw and stops nginx for
+# the challenge, and undoes it afterwards — including certificates issued before this fix.
+install_acme_hook() {
+    install -m 755 /opt/remnasetup/scripts/common/acme-hook.sh "$ACME_HOOK" || return 1
+    mkdir -p /etc/letsencrypt/renewal-hooks/pre /etc/letsencrypt/renewal-hooks/post
+    printf '#!/bin/sh\nexec %s pre\n' "$ACME_HOOK" > /etc/letsencrypt/renewal-hooks/pre/remnasetup-acme
+    printf '#!/bin/sh\nexec %s post\n' "$ACME_HOOK" > /etc/letsencrypt/renewal-hooks/post/remnasetup-acme
+    chmod 755 /etc/letsencrypt/renewal-hooks/pre/remnasetup-acme /etc/letsencrypt/renewal-hooks/post/remnasetup-acme
+}
+
+ufw_is_active() {
+    command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q '^Status: active'
+}
+
+ufw_port80_allowed() {
+    ufw status 2>/dev/null | grep -Eq '^80(/tcp)?[[:space:]]+ALLOW([[:space:]]+IN)?[[:space:]]+Anywhere'
+}
+
+# Caddy obtains and renews certificates on its own schedule via HTTP-01 (TLS-ALPN is not
+# possible: 443 belongs to Xray), so with ufw active port 80 has to stay open.
+ufw_allow_http_permanent() {
+    ufw_is_active || return 0
+    ufw_port80_allowed && return 0
+    ufw allow 80/tcp comment 'HTTP (ACME / Caddy)' >/dev/null &&
+        warn "ufw: 80/tcp opened permanently — Caddy needs it to issue and renew certificates (only ACME and a redirect are served there)"
+}
+
+# Fail early (with the culprit) if something other than nginx/caddy listens on port 80.
+check_port80_free() {
+    local users
+    command -v ss >/dev/null 2>&1 || return 0
+    users=$(ss -Hltnp 'sport = :80' 2>/dev/null | grep -oE 'users:\(\("[^"]+"' | cut -d'"' -f2 | sort -u | grep -vxE 'nginx|caddy' | paste -sd, -)
+    if [[ -n "$users" ]]; then
+        error "Port 80 is used by: $users — certbot standalone needs it. Stop that service or use DNS-01 (Cloudflare/Gcore)."
+        return 1
+    fi
+}
+
 # Renewal uses the hooks stored in /etc/letsencrypt/renewal/*.conf by `certbot certonly`
 # (pre/post hooks for standalone, deploy hook for DNS-01) and the packaged certbot.timer.
 # Older RemnaSetup versions added a weekly root cron job that stopped nginx and did not
 # start it again when the renewal failed — remove it.
 setup_certbot_auto_renewal() {
+    install_acme_hook
     if crontab -u root -l 2>/dev/null | grep -q "/usr/bin/certbot renew"; then
         crontab -u root -l 2>/dev/null | grep -v "/usr/bin/certbot renew" | crontab -u root -
     fi
@@ -239,7 +281,7 @@ export -f warn
 export -f error
 export -f success
 export -f menu
-export -f setup_certbot_auto_renewal
+export -f setup_certbot_auto_renewal install_acme_hook ufw_is_active ufw_port80_allowed ufw_allow_http_permanent check_port80_free
 export -f question
 export -f question_secret
 export -f is_valid_port

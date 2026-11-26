@@ -121,6 +121,8 @@ update_caddy_config() {
     cp "/opt/remnasetup/data/caddy/caddyfile-node" /etc/caddy/Caddyfile
     sed -i "s/\$DOMAIN/$DOMAIN/g" /etc/caddy/Caddyfile
     sed -i "s/\$MONITOR_PORT/$MONITOR_PORT/g" /etc/caddy/Caddyfile
+    # before the restart: Caddy requests the certificate right away
+    ufw_allow_http_permanent
     systemctl restart caddy
     success "$(get_string "install_caddy_node_config_updated")"
 }
@@ -180,8 +182,9 @@ get_certificates() {
 
     local certbot_hooks=(--deploy-hook "systemctl try-reload-or-restart nginx")
     if [[ "$cert_method" == "2" ]]; then
-        # standalone needs port 80; the post hook always starts nginx again, even if renewal fails
-        certbot_hooks=(--pre-hook "systemctl stop nginx" --post-hook "systemctl start nginx || true")
+        # standalone: stopping nginx and opening 80/tcp in ufw is done by remnasetup-acme-hook
+        # from /etc/letsencrypt/renewal-hooks (every renewal) and around the first issuance below
+        certbot_hooks=()
     fi
 
 
@@ -274,8 +277,14 @@ EOL
                 done
             fi
 
-            systemctl stop nginx 2>/dev/null || true
+            install_acme_hook
+            check_port80_free || exit 1
+            if ufw_is_active && ! ufw_port80_allowed; then
+                info "ufw: 80/tcp is opened only for the HTTP-01 check and closed again afterwards (also on renewals)"
+            fi
 
+            # pre: open 80/tcp in ufw if closed, stop nginx; post: undo exactly that
+            REMNASETUP_ACME_FORCE=1 "$ACME_HOOK" pre
             certbot certonly \
                 --standalone \
                 -d "$domain" \
@@ -285,11 +294,13 @@ EOL
                 --cert-name "$base_domain" \
                 "${certbot_hooks[@]}" \
                 --key-type ecdsa \
-                --elliptic-curve secp384r1 || {
+                --elliptic-curve secp384r1
+            local certbot_rc=$?
+            "$ACME_HOOK" post
+            if [[ $certbot_rc -ne 0 ]]; then
                 error "$(get_string "install_nginx_node_cert_failed")"
-                systemctl start nginx 2>/dev/null || true
                 exit 1
-            }
+            fi
             CERT_DOMAIN="$domain"
             ;;
         3)

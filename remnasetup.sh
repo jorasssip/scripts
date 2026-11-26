@@ -87,7 +87,7 @@ SOURCE_DIR="${roots[0]%/}/remnasetup"
 
 for required in remnasetup.sh scripts/common/colors.sh scripts/common/functions.sh \
     scripts/common/languages.sh scripts/common/panel.sh scripts/common/node.sh \
-    scripts/common/warp.sh data/docker/node-compose.yml \
+    scripts/common/warp.sh scripts/common/acme-hook.sh data/docker/node-compose.yml \
     data/nginx/selfsteal.conf data/site/index.html; do
     [[ -f "$SOURCE_DIR/$required" ]] || fail "Missing file in the archive: remnasetup/$required"
 done

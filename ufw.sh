@@ -41,6 +41,9 @@ Settings:
                       Only these may connect to the node port.
   --node-port N       Node port opened for the panel          (default: ${DEF_NODE_PORT})
   --ssh-port LIST     SSH port(s), comma separated            (default: auto-detect)
+  --http / --no-http  Keep 80/tcp open for certificates (ACME HTTP-01)
+                      (default: auto — open when Caddy self-steal is configured;
+                      RemnaSetup opens 80 temporarily for certbot standalone itself)
   -y, --yes           Do not ask for confirmation
 
 Actions:
@@ -52,6 +55,7 @@ Applied rules (all existing ufw rules are reset first, ufw backs them up):
   default deny incoming, default allow outgoing
   allow <ssh ports>/tcp            from anywhere
   allow ${HTTPS_PORT}/tcp                  from anywhere
+  allow 80/tcp                     from anywhere (only with --http / auto)
   allow <node port>/tcp            from panel IP(s) only
 IPv6 is disabled in ufw (IPV6=no): only IPv4 rules are created.
 
@@ -302,6 +306,25 @@ set_ipv4_only() {
     fi
 }
 
+# Decide whether 80/tcp stays open. Caddy (node self-steal) issues and renews certificates
+# by itself via HTTP-01 at any time, so it needs port 80 permanently; certbot standalone
+# (RemnaSetup nginx, HTTP-01) opens it only for the check via remnasetup-acme-hook.
+resolve_http() {
+    HTTP_REASON=""
+    case "$HTTP_MODE" in
+        yes) HTTP_OPEN=1; HTTP_REASON="--http" ;;
+        no) HTTP_OPEN=0 ;;
+        auto)
+            HTTP_OPEN=0
+            if [[ -f /etc/caddy/Caddyfile ]] && grep -qE '^[^ #]+:[0-9]+ \{' /etc/caddy/Caddyfile; then
+                HTTP_OPEN=1; HTTP_REASON="Caddy self-steal needs it for certificates"
+            elif ufw status 2>/dev/null | grep -q '# HTTP (ACME / Caddy)'; then
+                HTTP_OPEN=1; HTTP_REASON="kept from the current rules"
+            fi
+            ;;
+    esac
+}
+
 print_summary() {
     local ip
     echo
@@ -309,6 +332,9 @@ print_summary() {
     echo "  default    deny incoming, allow outgoing"
     echo "  SSH        ${SSH_PORTS}/tcp  from anywhere"
     echo "  HTTPS      ${HTTPS_PORT}/tcp  from anywhere"
+    if ((HTTP_OPEN == 1)); then
+        echo "  HTTP       80/tcp  from anywhere  ($HTTP_REASON)"
+    fi
     for ip in $PANEL_IPS; do
         echo "  Node       ${NODE_PORT}/tcp  from ${ip}"
     done
@@ -329,6 +355,11 @@ apply_rules() {
         ufw allow in proto tcp from any to any port "$p" comment 'SSH' >/dev/null
     done
     ufw allow in proto tcp from any to any port "$HTTPS_PORT" comment 'HTTPS' >/dev/null
+    if ((HTTP_OPEN == 1)); then
+        ufw allow 80/tcp comment 'HTTP (ACME / Caddy)' >/dev/null
+    fi
+    # a temporary certbot rule (remnasetup-acme-hook) was removed by the reset
+    rm -f /var/lib/remnasetup/acme-ufw-opened
     for ip in $PANEL_IPS; do
         ufw allow in proto tcp from "$ip" to any port "$NODE_PORT" comment 'Panel -> node' >/dev/null
     done
@@ -361,6 +392,7 @@ do_apply() {
     install_packages
     resolve_ssh_ports
     check_firewalld
+    resolve_http
 
     if [[ $(ufw status 2>/dev/null | head -n1) == "Status: active" ]]; then
         echo
@@ -394,6 +426,9 @@ PANEL_IPS=""
 NODE_PORT="$DEF_NODE_PORT"
 SSH_PORTS=""
 ASSUME_YES=0
+HTTP_MODE="auto"
+HTTP_OPEN=0
+HTTP_REASON=""
 
 main() {
     local action="apply" orig_args=("$@")
@@ -410,6 +445,8 @@ main() {
                 continue
                 ;;
             -y | --yes) ASSUME_YES=1 ;;
+            --http) HTTP_MODE="yes" ;;
+            --no-http) HTTP_MODE="no" ;;
             --status) action="status" ;;
             --disable) action="disable" ;;
             -h | --help) usage; exit 0 ;;

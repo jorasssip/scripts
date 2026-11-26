@@ -456,7 +456,7 @@ LANG_STRINGS["ru_install_nginx_node_press_key"]="Нажмите любую кл�
 
 # install-full nginx strings
 LANG_STRINGS["en_install_full_node_webserver_choice"]="Select web server for self-steal:"
-LANG_STRINGS["en_install_full_node_webserver_caddy"]="Caddy (auto SSL, simple)"
+LANG_STRINGS["en_install_full_node_webserver_caddy"]="Caddy (auto SSL, simple; keeps 80/tcp open for certificates)"
 LANG_STRINGS["en_install_full_node_webserver_nginx"]="Nginx (certbot SSL, optimized for high load)"
 LANG_STRINGS["en_install_full_node_webserver_choose"]="Enter choice (1-2):"
 LANG_STRINGS["en_install_full_node_webserver_invalid"]="Please enter 1 or 2."
@@ -467,7 +467,7 @@ LANG_STRINGS["en_install_full_node_nginx_installed_success"]="Nginx successfully
 LANG_STRINGS["en_install_full_node_nginx_detected_stopping"]="Nginx detected, stopping before Caddy install..."
 
 LANG_STRINGS["ru_install_full_node_webserver_choice"]="Выберите веб-сервер для self-steal:"
-LANG_STRINGS["ru_install_full_node_webserver_caddy"]="Caddy (авто SSL, простой)"
+LANG_STRINGS["ru_install_full_node_webserver_caddy"]="Caddy (авто SSL, простой; держит 80/tcp открытым для сертификатов)"
 LANG_STRINGS["ru_install_full_node_webserver_nginx"]="Nginx (certbot SSL, оптимизирован для нагрузок)"
 LANG_STRINGS["ru_install_full_node_webserver_choose"]="Введите выбор (1-2):"
 LANG_STRINGS["ru_install_full_node_webserver_invalid"]="Пожалуйста, введите 1 или 2."
