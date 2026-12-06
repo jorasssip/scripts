@@ -424,6 +424,7 @@ main() {
     check_components
     request_data
 
+    nas_substep packages
     info "$(get_string "install_full_node_updating_packages")"
     while command -v fuser >/dev/null 2>&1 && fuser /var/lib/apt/lists/lock /var/lib/dpkg/lock /var/lib/dpkg/lock-frontend >/dev/null 2>&1; do
         warn "apt is locked by another process, waiting..."
@@ -431,11 +432,13 @@ main() {
     done
     apt-get update -y
 
+    nas_substep docker
     if ! check_docker; then
         install_docker
     fi
 
     if [[ "$SKIP_WARP" != "true" ]]; then
+        nas_substep warp
         if command -v wgcf >/dev/null 2>&1 && [ -f "/etc/wireguard/warp.conf" ]; then
             uninstall_warp_native
             echo ""
@@ -444,10 +447,12 @@ main() {
     fi
     
     if [[ "$SKIP_BBR" != "true" ]]; then
+        nas_substep bbr
         install_bbr
     fi
     
     if [[ "$SKIP_WEBSERVER" != "true" ]]; then
+        nas_substep site
         # "n" to "update the installed Caddy/Nginx?" keeps its config and site untouched
         if [[ "$WEBSERVER" == "caddy" && "$SKIP_CADDY" == "true" ]]; then
             info "Caddy: keeping the current configuration"
@@ -471,6 +476,7 @@ main() {
     setup_logs_and_logrotate
     
     if [[ "$SKIP_REMNANODE" != "true" ]]; then
+        nas_substep node
         if [[ "$UPDATE_REMNANODE" == "true" ]]; then
             cd /opt/remnanode
             docker compose down

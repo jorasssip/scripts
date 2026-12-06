@@ -267,6 +267,13 @@ is_non_interactive() {
     return 1
 }
 
+# node-autosetup progress: the current sub-step of a node install (packages, docker, warp,
+# bbr, site, node) for `node-autosetup --status`. Silent no-op outside node-autosetup.
+nas_substep() {
+    [[ -n "${NAS_SUBSTEP_FILE:-}" ]] && printf '%s\n' "$1" >"$NAS_SUBSTEP_FILE" 2>/dev/null
+    return 0
+}
+
 pause_press_key() {
     local prompt="$1"
     if is_non_interactive; then
@@ -300,3 +307,4 @@ export -f install_packages
 export -f ensure_package
 export -f is_non_interactive
 export -f pause_press_key
+export -f nas_substep

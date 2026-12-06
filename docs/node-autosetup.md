@@ -64,8 +64,10 @@ f=$(mktemp) && curl -fsSL https://raw.githubusercontent.com/jorasssip/scripts/<R
 Ответ при успехе — одна строка в stdout, код выхода `0`:
 
 ```
-started unit=node-autosetup status_cmd="/usr/local/sbin/node-autosetup --status" log=/var/log/node-autosetup.log
+started unit=node-autosetup run_id=<RUN_ID> status_cmd="/usr/local/sbin/node-autosetup --status" log=/var/log/node-autosetup.log
 ```
+
+Юнит ограничен по времени: `RuntimeMaxSec` = `TIMEOUT_MIN` (по умолчанию 60 минут). Если его превысить, systemd остановит юнит, а статус станет `failed` с сообщением `stopped by SIGTERM (TIMEOUT_MIN=… reached …)`.
 
 ### Коды выхода
 
@@ -73,8 +75,8 @@ started unit=node-autosetup status_cmd="/usr/local/sbin/node-autosetup --status"
 |-----|----------------------------------------------------------------------------------|
 | 0   | запущено (`--detach`) / выполнено (без `--detach`) / проверка пройдена (`--check`) |
 | 1   | ошибка во время настройки                                                        |
-| 2   | неверный конфиг, аргументы или сервер не подходит; **ничего не изменено**       |
-| 3   | установка уже идёт (юнит `node-autosetup` активен)                               |
+| 2   | неверный конфиг, аргументы или не пройдена проверка сервера (`fail`); **ничего не изменено** |
+| 3   | установка уже идёт (юнит `node-autosetup` активен); в stderr есть `run_id=` идущего запуска |
 
 При коде `2` в stderr идут строки вида `[!] config: DOMAIN: required for NODE_MODE=full, ...`, по одной на каждую проблему.
 
@@ -108,7 +110,8 @@ started unit=node-autosetup status_cmd="/usr/local/sbin/node-autosetup --status"
 | `NODE_MODE`        | `full`       | `full` — Docker + self-steal сайт (Caddy/Nginx) + нода (+ WARP/BBR); `node` — только контейнер ноды; `none` — ноду не ставить |
 | `SECRET_KEY`       | —            | **обязателен** для `full`/`node`: ключ ноды из панели (Nodes → нода). Символы `A-Z a-z 0-9 + / = . _ -`, от 16 знаков |
 | `NODE_PORT`        | `3001`       | порт ноды для панели |
-| `UPDATE_REMNANODE` | `yes`        | нода уже установлена: `yes` — переустановить с новыми значениями, `no` — не трогать |
+| `UPDATE_REMNANODE` | `no`         | нода уже установлена: `yes` — переустановить с новыми значениями (короткий перерыв для клиентов), `no` — не трогать. До 1.1.0 по умолчанию было `yes` |
+| `KEEP_SECRET_KEY`  | `no`         | `yes` — взять `SECRET_KEY` установленной ноды (`/opt/remnanode/docker-compose.yml` или `.env`); `SECRET_KEY` при этом пустой. Ключ не покидает сервер. Нужно для смены параметров уже установленной ноды |
 | `DOMAIN`           | —            | **обязателен** для `full`: домен self-steal сайта, например `nl.example.com` |
 | `MONITOR_PORT`     | `8443`       | локальный порт сайта (Reality `target: 127.0.0.1:<порт>`), не 80/443 |
 | `WEBSERVER`        | `caddy`      | `caddy` (сертификат выпускает сам, нужен 80/tcp) или `nginx` |
@@ -118,10 +121,18 @@ started unit=node-autosetup status_cmd="/usr/local/sbin/node-autosetup --status"
 | `CF_EMAIL`         | —            | `cloudflare`: почта аккаунта |
 | `GCORE_API_KEY`    | —            | `gcore`: API token |
 | `LE_EMAIL`         | —            | `http` и `gcore`: почта для Let's Encrypt |
+| `KEEP_DNS_TOKEN`   | `no`         | только nginx + `cloudflare`/`gcore`: взять токен из `/root/.secrets/certbot/cloudflare.ini` / `gcore.ini`; `CF_API_KEY`/`GCORE_API_KEY` пустые |
 | `INSTALL_WARP`     | `no`         | только `full`: WARP native (wgcf) |
 | `BBR`              | `yes`        | только `full`: включить BBR |
 | `LANGUAGE`         | `ru`         | язык вывода RemnaSetup: `ru`/`en` |
 | `SCRIPTS_REF`      | `main`       | ветка, тег или коммит `jorasssip/scripts`: откуда качать `swapfile.sh`, `ipv6.sh`, `netplan-primary-ip.sh` и RemnaSetup. Ставь тот же коммит, что и в команде запуска |
+
+### Служебные
+
+| Ключ          | По умолчанию | Описание |
+|---------------|--------------|----------|
+| `RUN_ID`      | —            | идентификатор запуска от вызывающей программы (`A-Z a-z 0-9 -`, 8–64 знака). Попадает в статус как `run_id=`: по нему программа после обрыва связи или своего перезапуска отличает свой запуск от прошлого |
+| `TIMEOUT_MIN` | `60`         | 10–240: предельное время юнита в минутах (`--detach`) |
 
 Секретными считаются `SECRET_KEY`, `CF_API_KEY`, `GCORE_API_KEY`, `CF_EMAIL`, `LE_EMAIL`. Они маскируются в логе и в сводке.
 
@@ -168,15 +179,22 @@ node-autosetup --status
 
 ```
 state=running
-step=netplan
+step=node
 steps=swap,ipv6,netplan,node
-done=swap,ipv6
-message=running netplan
+done=swap,ipv6,netplan
+substeps=packages,docker,bbr,site,node
+run_id=6f1c2a9e-0d4b-4c55-9a51-3f7d2c8e1b20
+message=running node
 started=2026-12-06T10:00:00Z
 updated=2026-12-06T10:01:12Z
 version=1.0.0
 log=/var/log/node-autosetup.log
+substep=docker
 ```
+
+- `substeps` — подшаги шага `node` в порядке выполнения: `packages`, `docker`, `warp`, `bbr`, `site` (Caddy/Nginx и сертификат), `node` (контейнер). Для `NODE_MODE=node` — `docker,node`.
+- `substep` — текущий подшаг. Строка есть, только пока идёт шаг `node`. Её пишет RemnaSetup функцией `nas_substep` в `/var/lib/node-autosetup/substep`.
+- `message` при `failed` содержит последнюю строку ошибки из лога, уже с маской: `step node failed with exit code 1: Caddy: could not get certificate …`.
 
 | `state`   | Значение |
 |-----------|----------|
@@ -284,6 +302,45 @@ fn install(host: &str, config: &str) -> anyhow::Result<()> {
 - **`SCRIPTS_REF` в конфиге — тот же SHA.** По нему качаются `swapfile.sh`, `ipv6.sh`, `netplan-primary-ip.sh` и RemnaSetup (через `REMNASETUP_REF`).
 - **Для полной гарантии добавь проверку sha256 файла** (команда выше). Хэш вшей в программу вместе с SHA коммита.
 - Все скрипты шагов скачиваются **до первого изменения**: отключение IPv6 и смена основного IP не могут сломать загрузку следующих шагов. Каждый файл проверяется на shebang и `bash -n`.
+
+## Проверка сервера (`--check`)
+
+`--check` ничего не меняет. Он проверяет конфиг и сервер и печатает в stdout по строке на каждую проверку:
+
+```
+check.os=ok Ubuntu 24.04.5 LTS
+check.systemd=ok systemd-run available
+check.disk=ok 17840 MB free on /
+check.existing_node=ok no node installed
+check.port_3001=ok free
+check.port_443=ok free
+check.port_8443=ok free
+check.port_80=ok free
+check.dns=warn nl3.example.com -> 198.51.100.7, not this server: the HTTP-01 certificate will most likely fail
+check.github=ok raw.githubusercontent.com reachable, <REF> found
+existing_node=no
+```
+
+Статусы такие:
+- `ok` — проверка пройдена;
+- `warn` — можно продолжать, но стоит посмотреть;
+- `fail` — запуск невозможен, код выхода `2`.
+
+Те же проверки выполняются перед каждым обычным запуском. Тогда на экран попадают только `warn` и `fail` (в stderr), а любой `fail` останавливает запуск до изменений.
+
+Проверки:
+- `os`, `systemd`, `running` (уже идёт);
+- `swap` (в контейнере — `fail`);
+- `ipv6` (нет IPv4 default route или SSH по IPv6 — `fail`);
+- `netplan` (нет netplan или адрес не назначен интерфейсу — `fail`);
+- `disk` (меньше 3 ГБ — `fail`);
+- `existing_node`;
+- `keep_secret` и `keep_dns` (при `KEEP_*`);
+- `port_<N>`: занят чужим процессом — `fail`; процессы ноды, Caddy, Nginx допустимы, ведь переустановка их заменит;
+- `dns`: A-запись домена не на этот сервер — `warn`;
+- `github`: доступность нужного коммита.
+
+С `--detach` отсутствие systemd считается `fail`.
 
 ## Отладка без программы
 

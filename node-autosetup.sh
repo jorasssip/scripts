@@ -22,7 +22,7 @@ set -Euo pipefail
 # which works even when the script was started as `bash <(curl ...)`.
 
 nas_globals() {
-    NAS_VERSION="1.0.0"
+    NAS_VERSION="1.1.0"
     REPO="jorasssip/scripts"
     UNIT="node-autosetup"
     BIN="/usr/local/sbin/node-autosetup"
@@ -30,6 +30,7 @@ nas_globals() {
     CONFIG_FILE="$RUN_DIR/config"
     STATE_DIR="/var/lib/node-autosetup"
     STATUS_FILE="$STATE_DIR/status"
+    SUBSTEP_FILE="$STATE_DIR/substep" # written by RemnaSetup (nas_substep) during the node step
     LOG_FILE="/var/log/node-autosetup.log"
     LOCK_FILE="/run/lock/node-autosetup.lock"
     MAX_CONFIG_BYTES=65536
@@ -42,14 +43,17 @@ nas_globals() {
         [NODE_MODE]=full [SECRET_KEY]="" [NODE_PORT]=3001
         [DOMAIN]="" [MONITOR_PORT]=8443 [WEBSERVER]=caddy [PROXY_PROTOCOL]=no
         [CERT_METHOD]="" [CF_API_KEY]="" [CF_EMAIL]="" [LE_EMAIL]="" [GCORE_API_KEY]=""
-        [INSTALL_WARP]=no [BBR]=yes [UPDATE_REMNANODE]=yes
+        [INSTALL_WARP]=no [BBR]=yes [UPDATE_REMNANODE]=no
+        [KEEP_SECRET_KEY]=no [KEEP_DNS_TOKEN]=no
         [LANGUAGE]=ru [SCRIPTS_REF]=main
+        [RUN_ID]="" [TIMEOUT_MIN]=60
     )
     # values that are masked in the log and never printed
     SECRET_KEYS=(SECRET_KEY CF_API_KEY GCORE_API_KEY CF_EMAIL LE_EMAIL)
 
     declare -gA CFG=()
-    STEPS=() DONE_STEPS=()
+    STEPS=() DONE_STEPS=() SUBSTEPS=()
+    CHECK_FAIL=0 CHECK_OUT=0 EXISTING_NODE=no
     LOCAL_DIR="" WORK_DIR="" MASK_VALUES="" MASK_PID=""
     DETACHED=0 STARTED_AT="" CURRENT_STEP="-"
 }
@@ -82,7 +86,8 @@ Options for --stdin / --config:
   --check            Only validate the config and the server, change nothing
   --local DIR        Take swapfile.sh, ipv6.sh, ... from DIR instead of GitHub
 
-Exit codes: 0 ok, 1 setup failed, 2 invalid config/usage, 3 already running.
+Exit codes: 0 ok, 1 setup failed, 2 invalid config/usage or a failed check, 3 already running.
+--check prints one line per check: check.<name>=ok|warn|fail <text>, then existing_node=yes|no.
 
 Config keys (defaults in brackets):
   SWAP=yes|no [no]               SWAP_SIZE=MB [2047]   SWAPPINESS=0-200 [10]
@@ -94,8 +99,12 @@ Config keys (defaults in brackets):
   WEBSERVER=caddy|nginx [caddy]  PROXY_PROTOCOL=yes|no [no]
   CERT_METHOD=cloudflare|http|gcore   (nginx only)
   CF_API_KEY, CF_EMAIL | LE_EMAIL | GCORE_API_KEY, LE_EMAIL
-  INSTALL_WARP=yes|no [no]       BBR=yes|no [yes]      UPDATE_REMNANODE=yes|no [yes]
+  INSTALL_WARP=yes|no [no]       BBR=yes|no [yes]      UPDATE_REMNANODE=yes|no [no]
+  KEEP_SECRET_KEY=yes|no [no]    keep the SECRET_KEY of the installed node (SECRET_KEY empty)
+  KEEP_DNS_TOKEN=yes|no [no]     keep the Cloudflare/Gcore token in /root/.secrets/certbot
   LANGUAGE=ru|en [ru]            SCRIPTS_REF=branch|tag|commit [main]
+  RUN_ID=id []                   caller's run id, echoed as run_id= in --status
+  TIMEOUT_MIN=10-240 [60]        --detach: the unit is stopped after this many minutes
 
 Details: https://github.com/jorasssip/scripts/blob/main/docs/node-autosetup.md
 EOF
@@ -164,7 +173,7 @@ nas_valid_email() { [[ $1 =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$ ]]
 # Check and normalise CFG. Prints every problem, returns 1 if there was any.
 nas_validate() {
     local e=() k v
-    for k in SWAP DISABLE_IPV6 NETPLAN_DISABLE_CLOUD_INIT PROXY_PROTOCOL INSTALL_WARP BBR UPDATE_REMNANODE; do
+    for k in SWAP DISABLE_IPV6 NETPLAN_DISABLE_CLOUD_INIT PROXY_PROTOCOL INSTALL_WARP BBR UPDATE_REMNANODE KEEP_SECRET_KEY KEEP_DNS_TOKEN; do
         if v=$(nas_bool "${CFG[$k]}"); then CFG[$k]="$v"; else e+=("$k: expected yes or no"); fi
     done
 
@@ -179,11 +188,16 @@ nas_validate() {
     [[ ${CFG[LANGUAGE]} =~ ^(ru|en)$ ]] || e+=("LANGUAGE: ru or en")
     [[ ${CFG[SCRIPTS_REF]} =~ ^[A-Za-z0-9._/-]+$ && ${CFG[SCRIPTS_REF]} != *..* ]] ||
         e+=("SCRIPTS_REF: branch, tag or commit (A-Z a-z 0-9 . _ / -)")
+    [[ -z ${CFG[RUN_ID]} || ${CFG[RUN_ID]} =~ ^[A-Za-z0-9-]{8,64}$ ]] || e+=("RUN_ID: 8-64 characters A-Z a-z 0-9 -")
+    [[ ${CFG[TIMEOUT_MIN]} =~ ^[0-9]{2,3}$ ]] && ((10#${CFG[TIMEOUT_MIN]} >= 10 && 10#${CFG[TIMEOUT_MIN]} <= 240)) ||
+        e+=("TIMEOUT_MIN: 10-240 minutes")
 
     if [[ ${CFG[NODE_MODE]} != none ]]; then
         # base64 / hex / JWT alphabet: also guarantees the value is safe inside the
         # double-quoted YAML string of docker-compose.yml
-        if [[ -z ${CFG[SECRET_KEY]} ]]; then
+        if [[ ${CFG[KEEP_SECRET_KEY]} == yes ]]; then
+            [[ -z ${CFG[SECRET_KEY]} ]] || e+=("SECRET_KEY: must be empty with KEEP_SECRET_KEY=yes")
+        elif [[ -z ${CFG[SECRET_KEY]} ]]; then
             e+=("SECRET_KEY: required (Remnawave panel -> Nodes -> the node's secret key)")
         elif [[ ! ${CFG[SECRET_KEY]} =~ ^[A-Za-z0-9+/=._-]{16,}$ ]]; then
             e+=("SECRET_KEY: unexpected format (allowed: A-Z a-z 0-9 + / = . _ -, 16+ chars)")
@@ -213,16 +227,24 @@ nas_validate() {
             esac
             case "${CFG[CERT_METHOD]}" in
                 1)
-                    [[ ${CFG[CF_API_KEY]} =~ ^[A-Za-z0-9_-]{20,}$ ]] ||
-                        e+=("CF_API_KEY: required for CERT_METHOD=cloudflare (API token or Global API key)")
+                    if [[ ${CFG[KEEP_DNS_TOKEN]} == yes ]]; then
+                        [[ -z ${CFG[CF_API_KEY]} ]] || e+=("CF_API_KEY: must be empty with KEEP_DNS_TOKEN=yes")
+                    else
+                        [[ ${CFG[CF_API_KEY]} =~ ^[A-Za-z0-9_-]{20,}$ ]] ||
+                            e+=("CF_API_KEY: required for CERT_METHOD=cloudflare (API token or Global API key)")
+                    fi
                     nas_valid_email "${CFG[CF_EMAIL]}" || e+=("CF_EMAIL: required for CERT_METHOD=cloudflare")
                     ;;
                 2)
                     nas_valid_email "${CFG[LE_EMAIL]}" || e+=("LE_EMAIL: required for CERT_METHOD=http")
                     ;;
                 3)
-                    [[ ${CFG[GCORE_API_KEY]} =~ ^[A-Za-z0-9\$_.:+/=-]{8,}$ ]] ||
-                        e+=("GCORE_API_KEY: required for CERT_METHOD=gcore")
+                    if [[ ${CFG[KEEP_DNS_TOKEN]} == yes ]]; then
+                        [[ -z ${CFG[GCORE_API_KEY]} ]] || e+=("GCORE_API_KEY: must be empty with KEEP_DNS_TOKEN=yes")
+                    else
+                        [[ ${CFG[GCORE_API_KEY]} =~ ^[A-Za-z0-9\$_.:+/=-]{8,}$ ]] ||
+                            e+=("GCORE_API_KEY: required for CERT_METHOD=gcore")
+                    fi
                     nas_valid_email "${CFG[LE_EMAIL]}" || e+=("LE_EMAIL: required for CERT_METHOD=gcore")
                     ;;
             esac
@@ -239,27 +261,254 @@ nas_validate() {
 }
 
 nas_plan_steps() {
-    STEPS=()
+    STEPS=() SUBSTEPS=()
     [[ ${CFG[SWAP]} == yes ]] && STEPS+=(swap)
     [[ ${CFG[DISABLE_IPV6]} == yes ]] && STEPS+=(ipv6)
     [[ -n ${CFG[PRIMARY_IPV4]} ]] && STEPS+=(netplan)
     [[ ${CFG[NODE_MODE]} != none ]] && STEPS+=(node)
+    # sub-steps of "node", in the order RemnaSetup reports them through nas_substep
+    case "${CFG[NODE_MODE]}" in
+        full)
+            SUBSTEPS=(packages docker)
+            [[ ${CFG[INSTALL_WARP]} == yes ]] && SUBSTEPS+=(warp)
+            [[ ${CFG[BBR]} == yes ]] && SUBSTEPS+=(bbr)
+            SUBSTEPS+=(site node)
+            ;;
+        node) SUBSTEPS=(docker node) ;;
+    esac
     return 0
 }
 
-# Server checks that can fail before anything is changed.
-nas_preflight() {
-    [[ ${EUID:-$(id -u)} -eq 0 ]] || nas_die "Run as root (or via sudo)." 2
-    [[ -f /etc/debian_version ]] && command -v apt-get >/dev/null 2>&1 ||
-        nas_die "Only Debian/Ubuntu are supported." 2
-    if [[ -n ${CFG[PRIMARY_IPV4]} ]] && ! command -v netplan >/dev/null 2>&1; then
-        nas_die "PRIMARY_IPV4 needs netplan (Ubuntu); this server has no netplan." 2
+# ---------- server checks (read-only) ----------
+
+# One result: with --check it is printed as check.<name>=<ok|warn|fail> <text> (stdout, for
+# programs); otherwise only problems are printed (stderr). Any fail -> exit 2 before changes.
+nas_check() { # name status text
+    local name="$1" st="$2" text="${3//[$'\n\r']/ }"
+    [[ $st == fail ]] && CHECK_FAIL=1
+    if ((CHECK_OUT)); then
+        printf 'check.%s=%s %s\n' "$name" "$st" "$text"
+    elif [[ $st != ok ]]; then
+        printf '[%s] %s: %s\n' "$([[ $st == fail ]] && echo x || echo !)" "$name" "$text" >&2
     fi
+}
+
+nas_detect_container() {
+    local virt=""
+    if command -v systemd-detect-virt >/dev/null 2>&1; then
+        virt=$(systemd-detect-virt --container 2>/dev/null || true)
+        [[ $virt == none ]] && virt=""
+    fi
+    if [[ -z $virt ]]; then
+        if [[ -f /proc/user_beancounters ]]; then virt=openvz
+        elif [[ -f /.dockerenv ]]; then virt=docker
+        elif [[ -f /run/.containerenv ]]; then virt=podman
+        fi
+    fi
+    echo "$virt"
+}
+
+# Established sessions to the local SSH port(s) over real IPv6 (v4-mapped ones are ignored).
+nas_ssh_ipv6_sessions() {
+    [[ -r /proc/net/tcp6 ]] || { echo 0; return; }
+    local p ports="" hex=""
+    command -v sshd >/dev/null 2>&1 && ports=$(sshd -T 2>/dev/null | awk '$1 == "port" { print $2 }' | sort -un | tr '\n' ' ')
+    for p in ${ports:-22}; do hex+=$(printf '%04X ' "$p"); done
+    awk -v ports="$hex" '
+        BEGIN { n = split(ports, a, " "); for (i = 1; i <= n; i++) want[a[i]] = 1 }
+        NR > 1 && $4 == "01" {
+            split($2, l, ":"); split($3, r, ":")
+            if ((l[2] in want) && substr(r[1], 1, 24) != "0000000000000000FFFF0000") c++
+        }
+        END { print c + 0 }' /proc/net/tcp6
+}
+
+nas_local_ipv4s() { ip -4 -o addr show 2>/dev/null | awk '{ split($4, a, "/"); print a[1] }'; }
+
+# Name of the process listening on a TCP port (empty = free). Needs root for -p.
+nas_port_owner() {
+    ss -Hltnp "sport = :$1" 2>/dev/null | head -n1 | sed -n 's/.*users:(("\([^"]*\)".*/\1/p;t;s/.*/?/p'
+}
+
+# The secret of the installed node: docker-compose.yml (RemnaSetup) or .env (older installs).
+nas_installed_secret_key() {
+    local f v
+    for f in /opt/remnanode/docker-compose.yml /opt/remnanode/.env; do
+        [[ -r $f ]] || continue
+        v=$(sed -n -E 's/^[[:space:]]*-?[[:space:]]*SECRET_KEY[[:space:]]*[=:][[:space:]]*//p' "$f" | head -n1)
+        v="${v%$'\r'}" v="${v%\"}" v="${v#\"}" v="${v%\'}" v="${v#\'}"
+        [[ -n $v ]] && { printf '%s' "$v"; return 0; }
+    done
+    return 1
+}
+
+nas_ini_value() { # file key
+    [[ -r $1 ]] || return 1
+    sed -n -E "s/^[[:space:]]*$2[[:space:]]*=[[:space:]]*//p" "$1" | head -n1 | tr -d '\r'
+}
+
+# KEEP_*: read the current secret on the server; it never leaves the server.
+nas_resolve_kept() {
+    local v
+    if [[ ${CFG[NODE_MODE]} != none && ${CFG[KEEP_SECRET_KEY]} == yes ]]; then
+        if v=$(nas_installed_secret_key) && [[ $v =~ ^[A-Za-z0-9+/=._-]{16,}$ ]]; then
+            CFG[SECRET_KEY]="$v" CFG[KEEP_SECRET_KEY]=no
+            nas_check keep_secret ok "SECRET_KEY of the installed node will be kept"
+        else
+            nas_check keep_secret fail "KEEP_SECRET_KEY: no valid SECRET_KEY in /opt/remnanode (docker-compose.yml or .env)"
+        fi
+    fi
+    if [[ ${CFG[NODE_MODE]} == full && ${CFG[WEBSERVER]} == nginx && ${CFG[KEEP_DNS_TOKEN]} == yes ]]; then
+        case "${CFG[CERT_METHOD]}" in
+            1)
+                v=$(nas_ini_value /root/.secrets/certbot/cloudflare.ini dns_cloudflare_api_token) ||
+                    v=$(nas_ini_value /root/.secrets/certbot/cloudflare.ini dns_cloudflare_api_key) || true
+                if [[ $v =~ ^[A-Za-z0-9_-]{20,}$ ]]; then
+                    CFG[CF_API_KEY]="$v" CFG[KEEP_DNS_TOKEN]=no
+                    nas_check keep_dns ok "Cloudflare token from /root/.secrets/certbot will be kept"
+                else
+                    nas_check keep_dns fail "KEEP_DNS_TOKEN: no Cloudflare token in /root/.secrets/certbot/cloudflare.ini"
+                fi
+                ;;
+            3)
+                v=$(nas_ini_value /root/.secrets/certbot/gcore.ini dns_gcore_apitoken) || true
+                if [[ $v =~ ^[A-Za-z0-9\$_.:+/=-]{8,}$ ]]; then
+                    CFG[GCORE_API_KEY]="$v" CFG[KEEP_DNS_TOKEN]=no
+                    nas_check keep_dns ok "Gcore token from /root/.secrets/certbot will be kept"
+                else
+                    nas_check keep_dns fail "KEEP_DNS_TOKEN: no Gcore token in /root/.secrets/certbot/gcore.ini"
+                fi
+                ;;
+            *) CFG[KEEP_DNS_TOKEN]=no ;;
+        esac
+    else
+        CFG[KEEP_DNS_TOKEN]=no
+    fi
+}
+
+# Read-only checks before any change. detach=1 also requires systemd.
+nas_preflight() {
+    local detach="${1:-0}" virt free_mb ips a dns owner p ok_owner
+    if [[ ${EUID:-$(id -u)} -ne 0 ]]; then
+        nas_check root fail "run as root (or via sudo)"
+        return
+    fi
+    if [[ -f /etc/debian_version ]] && command -v apt-get >/dev/null 2>&1; then
+        nas_check os ok "$( . /etc/os-release 2>/dev/null; echo "${PRETTY_NAME:-Debian/Ubuntu}")"
+    else
+        nas_check os fail "only Debian/Ubuntu are supported"
+    fi
+    if [[ -d /run/systemd/system ]] && command -v systemd-run >/dev/null 2>&1; then
+        nas_check systemd ok "systemd-run available"
+        if nas_unit_active; then
+            nas_check running fail "already running (unit $UNIT, run_id=$(nas_status_value run_id))"
+        fi
+    else
+        nas_check systemd "$( ((detach)) && echo fail || echo warn)" "no systemd: --detach is not possible"
+    fi
+
+    virt=$(nas_detect_container)
+    if [[ ${CFG[SWAP]} == yes ]]; then
+        if [[ -n $virt ]]; then
+            nas_check swap fail "container ($virt): swap is managed by the host, set SWAP=no"
+        else
+            nas_check swap ok "not a container"
+        fi
+    fi
+    if [[ ${CFG[DISABLE_IPV6]} == yes ]]; then
+        if ! awk 'NR > 1 && $2 == "00000000" { f = 1 } END { exit !f }' /proc/net/route 2>/dev/null; then
+            nas_check ipv6 fail "no IPv4 default route: disabling IPv6 would cut the server off"
+        elif (($(nas_ssh_ipv6_sessions) > 0)); then
+            nas_check ipv6 fail "an SSH session is connected over IPv6: connect over IPv4"
+        else
+            nas_check ipv6 ok "IPv4 default route present, no SSH over IPv6"
+        fi
+    fi
+    if [[ -n ${CFG[PRIMARY_IPV4]} ]]; then
+        if ! command -v netplan >/dev/null 2>&1; then
+            nas_check netplan fail "PRIMARY_IPV4 needs netplan (Ubuntu); this server has no netplan"
+        elif ! nas_local_ipv4s | grep -qxF "${CFG[PRIMARY_IPV4]}"; then
+            nas_check netplan fail "${CFG[PRIMARY_IPV4]} is not assigned to any interface"
+        else
+            nas_check netplan ok "${CFG[PRIMARY_IPV4]} is assigned"
+        fi
+    fi
+
+    if [[ ${CFG[NODE_MODE]} != none ]]; then
+        free_mb=$(df -Pm / 2>/dev/null | awk 'NR == 2 { print $4 }')
+        if [[ -z $free_mb ]]; then
+            nas_check disk warn "free space unknown"
+        elif ((free_mb < 3072)); then
+            nas_check disk fail "${free_mb} MB free on /, at least 3 GB needed (Docker images)"
+        elif ((free_mb < 5120)); then
+            nas_check disk warn "${free_mb} MB free on /"
+        else
+            nas_check disk ok "${free_mb} MB free on /"
+        fi
+        if [[ -f /opt/remnanode/docker-compose.yml ]] || docker ps -a --format '{{.Names}}' 2>/dev/null | grep -qx remnanode; then
+            EXISTING_NODE=yes
+            if [[ ${CFG[UPDATE_REMNANODE]} == yes ]]; then
+                nas_check existing_node warn "a node is installed and will be reinstalled (short outage for clients)"
+            else
+                nas_check existing_node warn "a node is installed and will be kept (UPDATE_REMNANODE=no)"
+            fi
+        else
+            nas_check existing_node ok "no node installed"
+        fi
+        nas_resolve_kept
+        # ports: free, or held by the node stack itself (a reinstall replaces it)
+        ok_owner='^(rw-core|xray|remnanode|node|caddy|nginx|docker-proxy)$'
+        local ports=("${CFG[NODE_PORT]}")
+        [[ ${CFG[NODE_MODE]} == full ]] && ports+=(443 "${CFG[MONITOR_PORT]}")
+        [[ ${CFG[NODE_MODE]} == full && (${CFG[WEBSERVER]} == caddy || ${CFG[CERT_METHOD]} == 2) ]] && ports+=(80)
+        if command -v ss >/dev/null 2>&1; then
+            for p in "${ports[@]}"; do
+                owner=$(nas_port_owner "$p")
+                if [[ -z $owner ]]; then
+                    nas_check "port_$p" ok "free"
+                elif [[ $owner =~ $ok_owner ]]; then
+                    nas_check "port_$p" ok "used by $owner (node stack)"
+                else
+                    nas_check "port_$p" fail "busy: $owner"
+                fi
+            done
+        else
+            nas_check ports warn "ss not found, ports not checked"
+        fi
+    fi
+
+    if [[ ${CFG[NODE_MODE]} == full ]]; then
+        dns=$(getent ahostsv4 "${CFG[DOMAIN]}" 2>/dev/null | awk '{ print $1 }' | sort -u | tr '\n' ' ')
+        dns="${dns% }"
+        ips=$(nas_local_ipv4s | tr '\n' ' ')
+        [[ -n ${CFG[PRIMARY_IPV4]} ]] && ips+=" ${CFG[PRIMARY_IPV4]}"
+        if [[ -z $dns ]]; then
+            a="no A record for ${CFG[DOMAIN]}"
+        else
+            a=""
+            for p in $dns; do [[ " $ips " == *" $p "* ]] && a=match; done
+            [[ $a == match ]] && a="" || a="${CFG[DOMAIN]} -> $dns, not this server"
+        fi
+        if [[ -z $a ]]; then
+            nas_check dns ok "${CFG[DOMAIN]} -> $dns"
+        elif [[ ${CFG[WEBSERVER]} == caddy || ${CFG[CERT_METHOD]} == 2 ]]; then
+            nas_check dns warn "$a: the HTTP-01 certificate will most likely fail"
+        else
+            nas_check dns warn "$a (DNS-01 certificate does not need it)"
+        fi
+    fi
+
     if [[ -n $LOCAL_DIR ]]; then
-        local f
-        for f in $(nas_step_files); do
-            [[ -f $LOCAL_DIR/$f ]] || nas_die "--local: $LOCAL_DIR/$f not found." 2
+        for p in $(nas_step_files); do
+            [[ -f $LOCAL_DIR/$p ]] || nas_check local fail "--local: $LOCAL_DIR/$p not found"
         done
+    elif ! command -v curl >/dev/null 2>&1; then
+        nas_check github warn "curl is not installed (will be installed with apt)"
+    elif curl -fsS -o /dev/null --connect-timeout 10 --max-time 20 \
+        "https://raw.githubusercontent.com/${REPO}/${CFG[SCRIPTS_REF]}/swapfile.sh" 2>/dev/null; then
+        nas_check github ok "raw.githubusercontent.com reachable, ${CFG[SCRIPTS_REF]} found"
+    else
+        nas_check github fail "cannot download from raw.githubusercontent.com (${REPO}@${CFG[SCRIPTS_REF]})"
     fi
 }
 
@@ -316,6 +565,8 @@ nas_set_status() { # state step message
         printf 'step=%s\n' "$2"
         printf 'steps=%s\n' "$(IFS=,; echo "${STEPS[*]}")"
         printf 'done=%s\n' "$(IFS=,; echo "${DONE_STEPS[*]}")"
+        printf 'substeps=%s\n' "$(IFS=,; echo "${SUBSTEPS[*]}")"
+        printf 'run_id=%s\n' "${CFG[RUN_ID]:-}"
         printf 'message=%s\n' "$msg"
         printf 'started=%s\n' "${STARTED_AT:-$(nas_now)}"
         printf 'updated=%s\n' "$(nas_now)"
@@ -326,8 +577,12 @@ nas_set_status() { # state step message
     mv -f "$tmp" "$STATUS_FILE"
 }
 
+nas_status_value() { awk -F= -v k="$1" '$1 == k { print substr($0, length(k) + 2); exit }' "$STATUS_FILE" 2>/dev/null; }
+
 nas_unit_active() {
-    systemctl is-active --quiet "$UNIT" 2>/dev/null || systemctl is-activating --quiet "$UNIT" 2>/dev/null
+    local st
+    st=$(systemctl show -p ActiveState --value "$UNIT" 2>/dev/null) || return 1
+    [[ $st == active || $st == activating || $st == reloading || $st == deactivating ]]
 }
 
 nas_cmd_status() {
@@ -344,6 +599,10 @@ nas_cmd_status() {
         return 0
     fi
     cat "$STATUS_FILE"
+    # the current sub-step of "node" (written by RemnaSetup: nas_substep), letters only
+    if [[ $state == running ]] && grep -qx 'step=node' "$STATUS_FILE" && [[ -r $SUBSTEP_FILE ]]; then
+        printf 'substep=%s\n' "$(head -c 32 "$SUBSTEP_FILE" | tr -cd 'a-z0-9_')"
+    fi
 }
 
 nas_cmd_log() {
@@ -489,8 +748,20 @@ nas_step_node() {
                 esac
             fi
         fi
+        # RemnaSetup reports its sub-steps into this file (functions.sh: nas_substep)
+        export NAS_SUBSTEP_FILE="$SUBSTEP_FILE"
         exec bash "$WORK_DIR/remnasetup.sh" "$cmd"
     )
+}
+
+# ": <last error line of the log>" (already masked), for the status message.
+nas_last_error() {
+    local line
+    sleep 0.3 # let the masking filter flush
+    line=$(grep -E '^\[x\]|(^|[^A-Za-z])(ERROR|Error|error)[: ]' "$LOG_FILE" 2>/dev/null | tail -n1 | cut -c1-200) || true
+    line="${line#\[x\] }"
+    [[ -n $line ]] && printf ': %s' "$line"
+    return 0
 }
 
 nas_run_step() {
@@ -499,11 +770,12 @@ nas_run_step() {
     nas_set_status running "$step" "running $step"
     printf '\n━━━ %s · %s ━━━\n' "$(date '+%F %T')" "$step"
     start=$SECONDS
+    rm -f "$SUBSTEP_FILE"
     "nas_step_$step" </dev/null
     rc=$?
     if ((rc != 0)); then
         nas_warn "Step $step failed (exit $rc) after $((SECONDS - start))s"
-        nas_set_status failed "$step" "step $step failed with exit code $rc"
+        nas_set_status failed "$step" "step $step failed with exit code $rc$(nas_last_error)"
         return 1
     fi
     DONE_STEPS+=("$step")
@@ -515,7 +787,11 @@ nas_run_step() {
 nas_on_exit() {
     local rc=$?
     if [[ -n $STARTED_AT && -f $STATUS_FILE ]] && grep -qE '^state=(running|queued)$' "$STATUS_FILE"; then
-        nas_set_status failed "$CURRENT_STEP" "interrupted (exit $rc)"
+        if ((rc == 143)); then
+            nas_set_status failed "$CURRENT_STEP" "stopped by SIGTERM (TIMEOUT_MIN=${CFG[TIMEOUT_MIN]} reached or the unit was stopped)"
+        else
+            nas_set_status failed "$CURRENT_STEP" "interrupted (exit $rc)"
+        fi
     fi
     [[ -n $WORK_DIR && -d $WORK_DIR ]] && rm -rf "$WORK_DIR"
     if [[ -n $MASK_PID ]]; then
@@ -585,7 +861,7 @@ nas_detach() {
     [[ -d /run/systemd/system ]] && command -v systemd-run >/dev/null 2>&1 ||
         nas_die "--detach needs systemd (systemd-run); run without --detach instead." 2
     if nas_unit_active; then
-        nas_die "Already running (systemd unit $UNIT). Progress: node-autosetup --status" 3
+        nas_die "Already running (systemd unit $UNIT, run_id=$(nas_status_value run_id)). Progress: node-autosetup --status" 3
     fi
 
     # The unit does not inherit our environment. Pass on only the RemnaSetup archive
@@ -619,14 +895,14 @@ nas_detach() {
     systemctl reset-failed "$UNIT" >/dev/null 2>&1 || true
     args=(--run-saved)
     [[ -n $LOCAL_DIR ]] && args+=(--local "$LOCAL_DIR")
-    if ! systemd-run --quiet --unit="$UNIT" --collect \
+    if ! systemd-run --quiet --unit="$UNIT" --collect -p RuntimeMaxSec="${CFG[TIMEOUT_MIN]}min" \
         --description="node-autosetup: unattended node setup" \
         "${env_args[@]}" /bin/bash "$BIN" "${args[@]}"; then
         shred -u -- "$CONFIG_FILE" 2>/dev/null || rm -f -- "$CONFIG_FILE"
         nas_set_status failed - "systemd-run failed"
         nas_die "systemd-run failed."
     fi
-    printf 'started unit=%s status_cmd="%s --status" log=%s\n' "$UNIT" "$BIN" "$LOG_FILE"
+    printf 'started unit=%s run_id=%s status_cmd="%s --status" log=%s\n' "$UNIT" "${CFG[RUN_ID]:-}" "$BIN" "$LOG_FILE"
 }
 
 nas_main() {
@@ -674,12 +950,18 @@ nas_main() {
             nas_parse_config "$text" || parsed=1
             nas_validate || valid=1 # report every problem at once
             ((parsed == 0 && valid == 0)) || nas_die "Invalid config, nothing was changed." 2
-            nas_preflight
+            if ((!check && detach)) && command -v systemctl >/dev/null 2>&1 && nas_unit_active; then
+                nas_die "Already running (systemd unit $UNIT, run_id=$(nas_status_value run_id)). Progress: node-autosetup --status" 3
+            fi
+            ((check)) && CHECK_OUT=1
+            nas_preflight "$detach"
             if ((check)); then
-                nas_print_summary
+                printf 'existing_node=%s\n' "$EXISTING_NODE"
+                ((CHECK_FAIL == 0)) || nas_die "Server checks failed (--check: nothing was changed)." 2
                 nas_ok "Config and server checks passed (--check: nothing was changed)."
                 return 0
             fi
+            ((CHECK_FAIL == 0)) || nas_die "Server checks failed, nothing was changed." 2
             if ((detach)); then
                 nas_detach
             else

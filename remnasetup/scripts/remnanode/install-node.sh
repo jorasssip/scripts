@@ -93,6 +93,7 @@ main() {
         done
     fi
 
+    nas_substep docker
     if ! check_docker; then
         install_docker
     fi
@@ -106,6 +107,7 @@ main() {
         rm -f /opt/remnanode/.env
     fi
 
+    nas_substep node
     install_remnanode
 
     success "$(get_string "install_node_complete")"
