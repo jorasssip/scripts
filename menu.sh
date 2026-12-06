@@ -446,20 +446,25 @@ configure_3() {
 }
 
 configure_4() {
-    local action ips port ssh http args
+    local action profile ips port ssh http args
     section 4
     action=$(ask_choice "Действие" 1 "1|настроить правила (старые будут сброшены)" "2|выключить ufw")
     if [[ $action == 2 ]]; then
         ARGS[4]="--disable"
         return
     fi
-    ips=$(ask_valid "IP панели (несколько — через запятую)" "" v_ipv4_list "Только IPv4 или IPv4/CIDR, например 203.0.113.10")
-    port=$(ask_valid "Порт ноды для панели" "3001" v_port "Порт 1-65535")
+    profile=$(ask_choice "Профиль" 1 "1|нода (порт ноды только для панели)" "2|страница подписок / сайт (SSH, 443, 80)")
+    if [[ $profile == 2 ]]; then
+        args="--profile web"
+    else
+        ips=$(ask_valid "IP панели (несколько — через запятую)" "" v_ipv4_list "Только IPv4 или IPv4/CIDR, например 203.0.113.10")
+        port=$(ask_valid "Порт ноды для панели" "3001" v_port "Порт 1-65535")
+        args="--panel-ip $(join_commas "$ips") --node-port $port"
+    fi
     ssh=$(ask_valid "Порт(ы) SSH" "авто" v_port_list_opt "Например 22 или 22,2222")
-    printf '    %sПорт 80 нужен для сертификатов: Caddy — постоянно, certbot (nginx HTTP-01) RemnaSetup%s\n' "$GRY" "$R" >/dev/tty
-    printf '    %sоткрывает сам на время проверки, Cloudflare/Gcore DNS-01 — не нужен.%s\n' "$GRY" "$R" >/dev/tty
-    http=$(ask_choice "Порт 80/tcp" 1 "1|авто (открыть, если стоит Caddy self-steal)" "2|открыть" "3|закрыт")
-    args="--panel-ip $(join_commas "$ips") --node-port $port"
+    printf '    %sПорт 80 для сертификатов: Caddy — открыт постоянно; certbot HTTP-01 (nginx, standalone,%s\n' "$GRY" "$R" >/dev/tty
+    printf '    %swebroot) — закрыт, хук certbot открывает его только на время продления; DNS-01 — не нужен.%s\n' "$GRY" "$R" >/dev/tty
+    http=$(ask_choice "Порт 80/tcp" 1 "1|авто (Caddy — открыт, certbot — только на продление)" "2|открыть" "3|закрыт")
     [[ $ssh != "авто" && -n $ssh ]] && args+=" --ssh-port $ssh"
     case $http in
         2) args+=" --http" ;;

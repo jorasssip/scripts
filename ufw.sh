@@ -1,16 +1,18 @@
 #!/usr/bin/env bash
 #
-# ufw.sh — basic node firewall with ufw (Debian/Ubuntu, IPv4 only).
+# ufw.sh — basic firewall with ufw (Debian/Ubuntu, IPv4 only).
 #
 # Author:  jorasssip — https://github.com/jorasssip/scripts
 # License: MIT (see LICENSE).
 #
 # Rules: deny all incoming, allow all outgoing, allow SSH and 443/tcp from anywhere,
-# allow the node port (default 3001/tcp) only from the panel IP(s).
+# profile node: allow the node port (default 3001/tcp) only from the panel IP(s);
+# profile web (subscription page, site): nothing else. 80/tcp — see --http.
 #
 # Usage:
 #   bash ufw.sh                                        # interactive (asks for panel IP)
-#   bash ufw.sh --panel-ip 203.0.113.10 --yes          # non-interactive
+#   bash ufw.sh --panel-ip 203.0.113.10 --yes          # non-interactive, node
+#   bash ufw.sh --profile web --yes                    # subscription page / site
 #   bash ufw.sh --status | --disable | --help
 
 set -Eeuo pipefail
@@ -34,16 +36,19 @@ usage() {
     cat <<EOF
 Usage: ufw.sh [options]
 
-Without --panel-ip the script asks for the panel IP interactively.
+Profile node (default): without --panel-ip the script asks for the panel IP interactively.
 
 Settings:
-  --panel-ip LIST     Panel IPv4 address(es) or CIDR(s), comma separated.
+  --profile P         node (default) or web — subscription page / site: no panel rule
+  --panel-ip LIST     Panel IPv4 address(es) or CIDR(s), comma separated (profile node).
                       Only these may connect to the node port.
   --node-port N       Node port opened for the panel          (default: ${DEF_NODE_PORT})
   --ssh-port LIST     SSH port(s), comma separated            (default: auto-detect)
-  --http / --no-http  Keep 80/tcp open for certificates (ACME HTTP-01)
-                      (default: auto — open when Caddy self-steal is configured;
-                      RemnaSetup opens 80 temporarily for certbot standalone itself)
+  --http / --no-http  Keep 80/tcp open / closed. Default: auto —
+                        Caddy (Caddyfile site or caddy container): open, Caddy renews by itself;
+                        certbot with HTTP-01 (standalone, nginx, webroot): closed, a certbot
+                        renewal hook opens it only while a certificate renews;
+                        otherwise closed (DNS-01 needs no port 80)
   -y, --yes           Do not ask for confirmation
 
 Actions:
@@ -56,12 +61,13 @@ Applied rules (all existing ufw rules are reset first, ufw backs them up):
   allow <ssh ports>/tcp            from anywhere
   allow ${HTTPS_PORT}/tcp                  from anywhere
   allow 80/tcp                     from anywhere (only with --http / auto)
-  allow <node port>/tcp            from panel IP(s) only
+  allow <node port>/tcp            from panel IP(s) only (profile node)
 IPv6 is disabled in ufw (IPV6=no): only IPv4 rules are created.
 
 Examples:
   ufw.sh --panel-ip 203.0.113.10
   ufw.sh --panel-ip 203.0.113.10,198.51.100.0/24 --node-port 3001 --yes
+  ufw.sh --profile web --ssh-port 22 --yes
 EOF
 }
 
@@ -306,23 +312,138 @@ set_ipv4_only() {
     fi
 }
 
-# Decide whether 80/tcp stays open. Caddy (node self-steal) issues and renews certificates
-# by itself via HTTP-01 at any time, so it needs port 80 permanently; certbot standalone
-# (RemnaSetup nginx, HTTP-01) opens it only for the check via remnasetup-acme-hook.
+ACME_HOOK="/usr/local/sbin/remnasetup-acme-hook"
+
+# Caddy issues and renews certificates by itself via HTTP-01 at any time: a Caddyfile site
+# on the host or a running caddy container (subscription page, panel).
+caddy_present() {
+    if [[ -f /etc/caddy/Caddyfile ]] && grep -qE '^[^ #]+:[0-9]+ \{' /etc/caddy/Caddyfile; then
+        return 0
+    fi
+    command -v docker >/dev/null 2>&1 &&
+        docker ps --format '{{.Image}}' 2>/dev/null | grep -Eq '(^|/)caddy(:|$)'
+}
+
+# certbot renews at least one certificate via HTTP-01 (standalone, nginx or webroot)
+certbot_http01() {
+    grep -Eqs '^authenticator = (standalone|nginx|webroot)$' /etc/letsencrypt/renewal/*.conf
+}
+
+# Decide whether 80/tcp stays open. Caddy needs it permanently; certbot with HTTP-01 gets it
+# only while renewing through remnasetup-acme-hook (installed by apply_rules); DNS-01 never.
 resolve_http() {
     HTTP_REASON=""
+    HTTP_HOOK=0
     case "$HTTP_MODE" in
         yes) HTTP_OPEN=1; HTTP_REASON="--http" ;;
         no) HTTP_OPEN=0 ;;
         auto)
             HTTP_OPEN=0
-            if [[ -f /etc/caddy/Caddyfile ]] && grep -qE '^[^ #]+:[0-9]+ \{' /etc/caddy/Caddyfile; then
-                HTTP_OPEN=1; HTTP_REASON="Caddy self-steal needs it for certificates"
+            if caddy_present; then
+                HTTP_OPEN=1; HTTP_REASON="Caddy renews certificates by itself"
+            elif certbot_http01; then
+                HTTP_HOOK=1
             elif ufw status 2>/dev/null | grep -q '# HTTP (ACME / Caddy)'; then
                 HTTP_OPEN=1; HTTP_REASON="kept from the current rules"
             fi
             ;;
     esac
+}
+
+# Identical copy of remnasetup/scripts/common/acme-hook.sh (this file must stay
+# self-contained: it runs as `bash <(curl …)`). Change both.
+write_acme_hook() {
+    install -d -m 755 /usr/local/sbin /etc/letsencrypt/renewal-hooks/pre /etc/letsencrypt/renewal-hooks/post || return 1
+    cat >"$ACME_HOOK.tmp" <<'ACME_HOOK_EOF' || return 1
+#!/bin/bash
+#
+# remnasetup-acme-hook pre|post — let Let's Encrypt reach port 80 for HTTP-01 certificates
+# on a server protected by ufw, while 80/tcp stays closed the rest of the time.
+#
+# Installed to /usr/local/sbin/remnasetup-acme-hook and linked into
+# /etc/letsencrypt/renewal-hooks/{pre,post}/, so certbot.timer runs it around every renewal
+# (also for certificates issued by older RemnaSetup versions or by hand). Installed by
+# RemnaSetup (Nginx self-steal) and by ufw.sh (auto mode, certbot with HTTP-01).
+# RemnaSetup calls it around the first `certbot certonly --standalone` as well.
+# ufw.sh carries an identical copy (write_acme_hook) — change both.
+#
+#   pre:  if a certificate renews via HTTP-01 (authenticator standalone, nginx or webroot) —
+#         open 80/tcp in ufw when it is closed; for standalone only (and no nginx/webroot
+#         certificate on the server) also stop nginx, because standalone binds port 80 itself
+#   post: undo exactly what pre did: start nginx again, delete the temporary ufw rule.
+#         A rule that existed before is never removed.
+#
+# Set REMNASETUP_ACME_FORCE=1 to act as for standalone even when no renewal config exists
+# yet (first issuance).
+
+set -u
+export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+STATE_DIR="/var/lib/remnasetup"
+UFW_STATE="$STATE_DIR/acme-ufw-opened"
+NGINX_STATE="$STATE_DIR/acme-nginx-stopped"
+COMMENT="RemnaSetup ACME (temporary)"
+
+log() { logger -t remnasetup-acme "$*" 2>/dev/null || true; echo "remnasetup-acme: $*"; }
+
+# authenticator = <one of the alternatives> in any renewal config
+uses_auth() {
+    grep -Eqs "^authenticator = ($1)\$" /etc/letsencrypt/renewal/*.conf
+}
+
+ufw_active() {
+    command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q '^Status: active'
+}
+
+# 80/tcp (or 80) already allowed from anywhere
+port80_allowed() {
+    ufw status 2>/dev/null | grep -Eq '^80(/tcp)?[[:space:]]+ALLOW([[:space:]]+IN)?[[:space:]]+Anywhere'
+}
+
+do_pre() {
+    local force="${REMNASETUP_ACME_FORCE:-0}"
+    [[ $force == 1 ]] || uses_auth 'standalone|nginx|webroot' || exit 0
+    mkdir -p "$STATE_DIR"
+    if ufw_active && ! port80_allowed; then
+        if ufw allow 80/tcp comment "$COMMENT" >/dev/null; then
+            touch "$UFW_STATE"
+            log "opened 80/tcp in ufw for the ACME HTTP-01 challenge"
+        else
+            log "could not open 80/tcp in ufw"
+        fi
+    fi
+    # nginx/webroot answer the challenge through the running nginx: never stop it then
+    if { [[ $force == 1 ]] || uses_auth standalone; } && ! uses_auth 'nginx|webroot'; then
+        if systemctl is-active --quiet nginx 2>/dev/null; then
+            systemctl stop nginx && touch "$NGINX_STATE"
+        fi
+    fi
+    exit 0
+}
+
+do_post() {
+    if [[ -f "$NGINX_STATE" ]]; then
+        systemctl start nginx || log "could not start nginx"
+        rm -f "$NGINX_STATE"
+    fi
+    if [[ -f "$UFW_STATE" ]]; then
+        ufw delete allow 80/tcp >/dev/null 2>&1 || log "could not delete the temporary 80/tcp rule"
+        rm -f "$UFW_STATE"
+        log "closed 80/tcp in ufw again"
+    fi
+    exit 0
+}
+
+case "${1:-}" in
+    pre) do_pre ;;
+    post) do_post ;;
+    *) echo "Usage: $0 pre|post" >&2; exit 2 ;;
+esac
+ACME_HOOK_EOF
+    chmod 755 "$ACME_HOOK.tmp" && mv -f "$ACME_HOOK.tmp" "$ACME_HOOK" || return 1
+    printf '#!/bin/sh\nexec %s pre\n' "$ACME_HOOK" >/etc/letsencrypt/renewal-hooks/pre/remnasetup-acme &&
+        printf '#!/bin/sh\nexec %s post\n' "$ACME_HOOK" >/etc/letsencrypt/renewal-hooks/post/remnasetup-acme &&
+        chmod 755 /etc/letsencrypt/renewal-hooks/pre/remnasetup-acme /etc/letsencrypt/renewal-hooks/post/remnasetup-acme
 }
 
 print_summary() {
@@ -334,6 +455,8 @@ print_summary() {
     echo "  HTTPS      ${HTTPS_PORT}/tcp  from anywhere"
     if ((HTTP_OPEN == 1)); then
         echo "  HTTP       80/tcp  from anywhere  ($HTTP_REASON)"
+    elif ((HTTP_HOOK == 1)); then
+        echo "  HTTP       80/tcp  only while certbot renews (HTTP-01, renewal hook)"
     fi
     for ip in $PANEL_IPS; do
         echo "  Node       ${NODE_PORT}/tcp  from ${ip}"
@@ -355,6 +478,14 @@ apply_rules() {
         ufw allow in proto tcp from any to any port "$p" comment 'SSH' >/dev/null
     done
     ufw allow in proto tcp from any to any port "$HTTPS_PORT" comment 'HTTPS' >/dev/null
+    if ((HTTP_HOOK == 1)); then
+        if write_acme_hook; then
+            ok "certbot renewal hook installed: 80/tcp opens only while a certificate renews"
+        else
+            warn "Could not install the certbot renewal hook — keeping 80/tcp open so renewals do not fail."
+            HTTP_OPEN=1
+        fi
+    fi
     if ((HTTP_OPEN == 1)); then
         ufw allow 80/tcp comment 'HTTP (ACME / Caddy)' >/dev/null
     fi
@@ -380,7 +511,9 @@ do_apply() {
     require_debian
     info "OS: $(os_name)"
 
-    if [[ -n $PANEL_IPS ]]; then
+    if [[ $PROFILE == web ]]; then
+        [[ -z $PANEL_IPS ]] || die "--panel-ip is for --profile node (the web profile has no node port)."
+    elif [[ -n $PANEL_IPS ]]; then
         PANEL_IPS=$(normalize_panel_ips "$PANEL_IPS") || die "Fix --panel-ip and try again."
     elif ((HAVE_TTY == 1)); then
         ask_panel_ips
@@ -416,7 +549,7 @@ do_apply() {
     echo
     echo "Useful commands:"
     echo "  Status:      ufw status verbose"
-    echo "  Add panel:   ufw allow in proto tcp from <IP> to any port ${NODE_PORT} comment 'Panel -> node'"
+    [[ $PROFILE == node ]] && echo "  Add panel:   ufw allow in proto tcp from <IP> to any port ${NODE_PORT} comment 'Panel -> node'"
     echo "  Disable:     ufw disable"
 }
 
@@ -428,7 +561,9 @@ SSH_PORTS=""
 ASSUME_YES=0
 HTTP_MODE="auto"
 HTTP_OPEN=0
+HTTP_HOOK=0
 HTTP_REASON=""
+PROFILE="node"
 
 main() {
     local action="apply" orig_args=("$@")
@@ -440,7 +575,8 @@ main() {
             --panel-ip) need_val "$@"; PANEL_IPS="$2"; shift ;;
             --node-port) need_val "$@"; NODE_PORT="$2"; shift ;;
             --ssh-port) need_val "$@"; SSH_PORTS="$2"; shift ;;
-            --panel-ip=* | --node-port=* | --ssh-port=*)
+            --profile) need_val "$@"; PROFILE="$2"; shift ;;
+            --panel-ip=* | --node-port=* | --ssh-port=* | --profile=*)
                 set -- "${1%%=*}" "${1#*=}" "${@:2}"
                 continue
                 ;;
@@ -455,7 +591,12 @@ main() {
         shift
     done
 
-    printf '\n\033[1;35m🛡  ufw node firewall\033[0m\n\n'
+    [[ $PROFILE == node || $PROFILE == web ]] || die "Unknown profile: '$PROFILE' (node or web)."
+    if [[ $PROFILE == web ]]; then
+        printf '\n\033[1;35m🛡  ufw firewall (subscription page / site)\033[0m\n\n'
+    else
+        printf '\n\033[1;35m🛡  ufw node firewall\033[0m\n\n'
+    fi
 
     if [[ ${EUID:-$(id -u)} -ne 0 ]]; then
         if command -v sudo >/dev/null 2>&1 && [[ -f $0 && -r $0 ]]; then

@@ -1,20 +1,23 @@
 #!/bin/bash
 #
-# remnasetup-acme-hook pre|post — let Let's Encrypt reach port 80 for HTTP-01 (standalone)
-# certificates on a server protected by ufw.
+# remnasetup-acme-hook pre|post — let Let's Encrypt reach port 80 for HTTP-01 certificates
+# on a server protected by ufw, while 80/tcp stays closed the rest of the time.
 #
 # Installed to /usr/local/sbin/remnasetup-acme-hook and linked into
 # /etc/letsencrypt/renewal-hooks/{pre,post}/, so certbot.timer runs it around every renewal
-# (also for certificates issued by older RemnaSetup versions). RemnaSetup calls it around
-# the first `certbot certonly --standalone` as well.
+# (also for certificates issued by older RemnaSetup versions or by hand). Installed by
+# RemnaSetup (Nginx self-steal) and by ufw.sh (auto mode, certbot with HTTP-01).
+# RemnaSetup calls it around the first `certbot certonly --standalone` as well.
+# ufw.sh carries an identical copy (write_acme_hook) — change both.
 #
-#   pre:  if a standalone certificate exists — open 80/tcp in ufw when it is closed and
-#         stop nginx when it is running (standalone binds port 80 itself)
+#   pre:  if a certificate renews via HTTP-01 (authenticator standalone, nginx or webroot) —
+#         open 80/tcp in ufw when it is closed; for standalone only (and no nginx/webroot
+#         certificate on the server) also stop nginx, because standalone binds port 80 itself
 #   post: undo exactly what pre did: start nginx again, delete the temporary ufw rule.
 #         A rule that existed before is never removed.
 #
-# Set REMNASETUP_ACME_FORCE=1 to act even when no standalone renewal config exists yet
-# (first issuance).
+# Set REMNASETUP_ACME_FORCE=1 to act as for standalone even when no renewal config exists
+# yet (first issuance).
 
 set -u
 export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
@@ -26,9 +29,9 @@ COMMENT="RemnaSetup ACME (temporary)"
 
 log() { logger -t remnasetup-acme "$*" 2>/dev/null || true; echo "remnasetup-acme: $*"; }
 
-uses_standalone() {
-    [[ "${REMNASETUP_ACME_FORCE:-0}" == "1" ]] && return 0
-    grep -lqs '^authenticator = standalone' /etc/letsencrypt/renewal/*.conf
+# authenticator = <one of the alternatives> in any renewal config
+uses_auth() {
+    grep -Eqs "^authenticator = ($1)\$" /etc/letsencrypt/renewal/*.conf
 }
 
 ufw_active() {
@@ -41,7 +44,8 @@ port80_allowed() {
 }
 
 do_pre() {
-    uses_standalone || exit 0
+    local force="${REMNASETUP_ACME_FORCE:-0}"
+    [[ $force == 1 ]] || uses_auth 'standalone|nginx|webroot' || exit 0
     mkdir -p "$STATE_DIR"
     if ufw_active && ! port80_allowed; then
         if ufw allow 80/tcp comment "$COMMENT" >/dev/null; then
@@ -51,8 +55,11 @@ do_pre() {
             log "could not open 80/tcp in ufw"
         fi
     fi
-    if systemctl is-active --quiet nginx 2>/dev/null; then
-        systemctl stop nginx && touch "$NGINX_STATE"
+    # nginx/webroot answer the challenge through the running nginx: never stop it then
+    if { [[ $force == 1 ]] || uses_auth standalone; } && ! uses_auth 'nginx|webroot'; then
+        if systemctl is-active --quiet nginx 2>/dev/null; then
+            systemctl stop nginx && touch "$NGINX_STATE"
+        fi
     fi
     exit 0
 }

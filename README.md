@@ -66,9 +66,20 @@ bash <(curl -fsSL raw.githubusercontent.com/jorasssip/scripts/main/ufw.sh)
 bash <(curl -fsSL raw.githubusercontent.com/jorasssip/scripts/main/ufw.sh) --panel-ip 203.0.113.10 --yes
 ```
 
+Для страницы подписок или сайта — профиль `web`: только SSH, 443/tcp и решение по порту 80, без IP панели и порта ноды (в `menu.sh` — вопрос «Профиль», по умолчанию нода):
+
+```bash
+bash <(curl -fsSL raw.githubusercontent.com/jorasssip/scripts/main/ufw.sh) --profile web --yes
+```
+
 Важно: при каждом запуске все старые правила ufw сбрасываются (ufw сохраняет их копию в `/etc/ufw/*.rules.<дата>`). Docker обходит ufw: порты, опубликованные через `-p`, будут открыты всем — скрипт предупредит об этом.
 
-Порт 80 и сертификаты: по умолчанию (`auto`) 80/tcp открывается, только если на сервере настроен Caddy self-steal — Caddy сам выпускает и продлевает сертификаты через порт 80. Для Nginx с HTTP-01 RemnaSetup открывает 80/tcp сам только на время проверки (и при каждом продлении), для Cloudflare/Gcore DNS-01 порт 80 не нужен. Вручную: `--http` / `--no-http`. Ставить ufw можно и до установки ноды.
+Порт 80 и сертификаты, по умолчанию (`auto`):
+- Caddy (сайт в `/etc/caddy/Caddyfile` или запущенный контейнер caddy) — 80/tcp открыт постоянно: Caddy сам продлевает сертификаты в любой момент;
+- certbot с HTTP-01 (`standalone`, `nginx` или `webroot` в `/etc/letsencrypt/renewal/*.conf`) — 80/tcp закрыт, скрипт ставит хук certbot (`/usr/local/sbin/remnasetup-acme-hook`), который открывает порт только на время продления и закрывает после. Если хук поставить не удалось, 80 остаётся открытым, чтобы продление не упало;
+- Cloudflare/Gcore DNS-01 — порт 80 не нужен.
+
+Вручную: `--http` / `--no-http`. Ставить ufw можно и до установки ноды.
 
 ## Netplan primary IP
 

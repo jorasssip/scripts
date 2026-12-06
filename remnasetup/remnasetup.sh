@@ -242,7 +242,7 @@ draw_renewal_row() {
         dns-*)
             row "$GRN" "$(t "Продление" "Renewal")" "DNS-01 (${auth#dns-}) · certbot.timer ${GRY}· $(t "порт 80 не нужен" "no port 80 needed")"
             ;;
-        standalone)
+        standalone | nginx | webroot)
             if [ -x /etc/letsencrypt/renewal-hooks/pre/remnasetup-acme ]; then
                 row "$GRN" "$(t "Продление" "Renewal")" "HTTP-01 · certbot.timer ${GRY}· $(t "хук открывает 80/tcp в ufw на время проверки" "hook opens 80/tcp in ufw for the check")"
             elif ufw_is_active && ! ufw_port80_allowed; then
