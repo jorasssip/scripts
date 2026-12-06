@@ -6,6 +6,44 @@ source "/opt/remnasetup/scripts/common/languages.sh"
 source "/opt/remnasetup/scripts/common/node.sh"
 source "/opt/remnasetup/scripts/common/warp.sh"
 
+# Non-interactive run (NON_INTERACTIVE=true / no terminal, e.g. node-autosetup.sh):
+# fill in the defaults and fail at once on missing required variables instead of
+# stopping at the first prompt halfway through the installation.
+apply_non_interactive_defaults() {
+    is_non_interactive || return 0
+    local missing=()
+
+    if [[ "$SKIP_WEBSERVER" != "true" ]]; then
+        [[ -n "$DOMAIN" ]] || missing+=("DOMAIN")
+        MONITOR_PORT="${MONITOR_PORT:-8443}"
+        case "$WEBSERVER" in
+            caddy | nginx) ;;
+            "") missing+=("WEBSERVER (caddy|nginx)") ;;
+            *) error "WEBSERVER must be caddy or nginx"; exit 1 ;;
+        esac
+        if [[ "$WEBSERVER" == "nginx" ]]; then
+            USE_PROXY_PROTOCOL="${USE_PROXY_PROTOCOL:-n}"
+            [[ "$CERT_METHOD" =~ ^[1-3]$ ]] || missing+=("CERT_METHOD (1|2|3)")
+        fi
+    fi
+
+    if [[ "$SKIP_REMNANODE" != "true" ]]; then
+        NODE_PORT="${NODE_PORT:-3001}"
+        [[ -n "$SECRET_KEY" ]] || missing+=("SECRET_KEY")
+    fi
+
+    # nothing that was not asked for: WARP off, BBR off unless set explicitly
+    [[ -n "$INSTALL_WARP" || -n "$SKIP_WARP" ]] || INSTALL_WARP=n
+    [[ -n "$BBR_ANSWER" || -n "$SKIP_BBR" ]] || BBR_ANSWER=n
+    # an installed node is updated unless UPDATE_REMNANODE=false / SKIP_REMNANODE=true
+    [[ -n "$UPDATE_REMNANODE" || -n "$SKIP_REMNANODE" ]] || UPDATE_REMNANODE=true
+
+    if ((${#missing[@]})); then
+        error "Non-interactive mode: required variables are missing: ${missing[*]}"
+        exit 1
+    fi
+}
+
 check_components() {
     if command -v docker >/dev/null 2>&1; then
         info "$(get_string "install_full_node_docker_installed")"
@@ -17,8 +55,12 @@ check_components() {
         info "$(get_string "install_full_node_remnanode_installed")"
         if [[ "$SKIP_REMNANODE" == "true" ]]; then
             info "SKIP_REMNANODE=true, skipping..."
-        elif [[ "$UPDATE_REMNANODE" == "true" ]]; then
+        elif [[ "$UPDATE_REMNANODE" == "true" || "$UPDATE_REMNANODE" == "y" || "$UPDATE_REMNANODE" == "Y" ]]; then
+            UPDATE_REMNANODE=true
             info "UPDATE_REMNANODE=true, will update..."
+        elif [[ "$UPDATE_REMNANODE" == "false" || "$UPDATE_REMNANODE" == "n" || "$UPDATE_REMNANODE" == "N" ]]; then
+            SKIP_REMNANODE=true
+            info "UPDATE_REMNANODE=$UPDATE_REMNANODE, keeping the installed node..."
         else
             while true; do
                 question "$(get_string "install_full_node_update_remnanode")"
@@ -378,6 +420,7 @@ main() {
     
     info "$(get_string "install_full_node_start")"
 
+    apply_non_interactive_defaults
     check_components
     request_data
 

@@ -63,11 +63,28 @@ install_remnanode() {
     chmod 700 /opt/remnanode
     cd /opt/remnanode || exit 1
 
-    cp "/opt/remnasetup/data/docker/node-compose.yml" docker-compose.yml
+    # Fill the template with awk: the values reach it through the environment, not argv
+    # (a `sed -i "s|...|$SECRET_KEY|"` command line is visible in ps), and the literal
+    # replacement does not break on & | \ in the key.
+    rm -f docker-compose.yml
+    if ! (umask 077 && RS_NODE_PORT="$NODE_PORT" RS_SECRET_KEY="$SECRET_KEY" awk '
+        function repl(s, k, v,   i, out) {
+            out = ""
+            while ((i = index(s, k)) > 0) {
+                out = out substr(s, 1, i - 1) v
+                s = substr(s, i + length(k))
+            }
+            return out s
+        }
+        {
+            $0 = repl($0, "$NODE_PORT", ENVIRON["RS_NODE_PORT"])
+            $0 = repl($0, "$SECRET_KEY", ENVIRON["RS_SECRET_KEY"])
+            print
+        }' "/opt/remnasetup/data/docker/node-compose.yml" > docker-compose.yml); then
+        error "$(get_string "install_node_error")"
+        exit 1
+    fi
     chmod 600 docker-compose.yml
-
-    sed -i "s|\$NODE_PORT|$NODE_PORT|g" docker-compose.yml
-    sed -i "s|\$SECRET_KEY|$SECRET_KEY|g" docker-compose.yml
 
     docker compose up -d || {
         error "$(get_string "install_node_error")"

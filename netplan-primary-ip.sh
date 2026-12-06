@@ -942,6 +942,11 @@ if [[ $MODE == 1 && $(basename "$NETPLAN_FILE") == 50-cloud-init.yaml && -d /etc
   answer=''
   if (( INTERACTIVE )); then
     read -r -p "Отключить управление сетью в cloud-init ($CLOUD_NET_DISABLE)? [y/N]: " answer </dev/tty || answer=''
+  else
+    # без вопросов: DISABLE_CLOUD_INIT_NET=yes (так делает node-autosetup.sh)
+    case ${DISABLE_CLOUD_INIT_NET:-} in
+      1|y|Y|yes|YES|true|TRUE) answer=y ;;
+    esac
   fi
   if [[ $answer == [yYдД]* ]]; then
     mkdir -p "$(dirname "$CLOUD_NET_DISABLE")"

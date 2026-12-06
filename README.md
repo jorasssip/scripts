@@ -18,6 +18,16 @@ curl -fsSL raw.githubusercontent.com/jorasssip/scripts/main/menu.sh | sudo bash
 
 Каждый скрипт можно запускать и отдельно — команды ниже.
 
+## 🤖 Тихая установка ноды (node-autosetup)
+
+Для автоматизации из своей программы по SSH. Одна команда, без единого вопроса: swap (2047 МБ, swappiness 10), отключение IPv6, основной IPv4 через netplan, нода через RemnaSetup. Каждый шаг включается своим ключом. Все значения, включая `SECRET_KEY` и токены, передаются строками `KEY=VALUE` **через stdin SSH-канала**: в URL и командной строке их нет, в лог они попадают замаскированными. Установка идёт systemd-юнитом и не прерывается, если SSH оборвался при смене сети. Прогресс показывает `node-autosetup --status`.
+
+```bash
+bash <(curl -fsSL raw.githubusercontent.com/jorasssip/scripts/<COMMIT>/node-autosetup.sh) --stdin --detach < node.env
+```
+
+Формат конфига, коды выхода, статус, пример на Rust и модель безопасности описаны в [docs/node-autosetup.md](docs/node-autosetup.md).
+
 ## Swapfile
 
 Создаёт и включает swap-файл на 2048 МБ:

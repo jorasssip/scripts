@@ -385,9 +385,10 @@ screen() { # title status-filter
     hr
 }
 
+# Returns the script's exit code: the non-interactive commands pass it on to the caller.
 run_script() {
     local script="$1" title="$2" rc
-    clear
+    clear 2>/dev/null
     printf '\n%s━━━ %s ━━━%s\n\n' "$MAG" "$title" "$R"
     if [ -f "$script" ]; then
         bash "$script"
@@ -395,11 +396,13 @@ run_script() {
         if [ $rc -ne 0 ]; then
             echo
             warn "$(get_string "script_error") (exit $rc)"
-            read -n 1 -s -r -p "$(get_string "press_any_key")"
+            is_non_interactive || read -n 1 -s -r -p "$(get_string "press_any_key")"
         fi
+        return $rc
     else
         error "$(get_string "script_not_found"): $script"
-        read -n 1 -s -r -p "$(get_string "press_any_key")"
+        is_non_interactive || read -n 1 -s -r -p "$(get_string "press_any_key")"
+        return 1
     fi
 }
 
@@ -558,7 +561,8 @@ handle_command() {
             exit 1
             ;;
     esac
-    exit 0
+    # exit code of the command (run_script returns the script's one)
+    exit $?
 }
 
 # hidepid=2 on every start (idempotent, silent when already active): root processes'
