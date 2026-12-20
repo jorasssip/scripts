@@ -12,6 +12,7 @@
 | `ipv6.sh` | `on` / `off` / `status`, через `/etc/sysctl.d` |
 | `netplan-primary-ip.sh` | основной исходящий IPv4 через Netplan policy routing (таблица 100), автооткат через 180 с; `1 IP` / `2`. Копия из отдельного репо jorasssip/netplan-primary-ip |
 | `ufw.sh`, `fail2ban.sh`, `hidepid.sh` | файрвол (`--profile node` по умолчанию / `web` для страницы подписок и сайта), защита SSH, hidepid=2 |
+| `autoupdate.sh` | ночные обновления и плановая перезагрузка, пресеты `node/site/panel/bot/sub/monitor`, `--status`, `--uninstall`; состояние в `/etc/jorasssip-autoupdate.conf` (его читает `status_7` в `menu.sh`) |
 | `remnasetup.sh` | установщик RemnaSetup: скачивает архив репо (`REMNASETUP_REF`), проверяет, кладёт `remnasetup/` в `/opt/remnasetup`, запускает |
 | `remnasetup/` | форк Capybara-z/RemnaSetup (панель/нода). Общий код ноды — `scripts/common/node.sh`, WARP — `warp.sh`, ввод — `functions.sh` (`question`, `is_non_interactive`) |
 | `docs/` | подробная документация отдельных функций |
@@ -29,6 +30,8 @@
 - `netplan-primary-ip.sh` без вопросов отключает cloud-init для сети только при `DISABLE_CLOUD_INIT_NET=yes`.
 - Порт 80 в `ufw.sh --http auto`: Caddy — открыт постоянно; certbot HTTP-01 (standalone/nginx/webroot) — закрыт, ставится хук `remnasetup-acme-hook` (renewal-hooks pre/post), открывающий 80 только на продление; nginx хук останавливает только для standalone. **`ufw.sh` содержит побайтную копию `remnasetup/scripts/common/acme-hook.sh` (`write_acme_hook`, файл в корне должен быть самодостаточным) — менять обе.** Проверка: `awk '/<<.ACME_HOOK_EOF./{f=1;next}/^ACME_HOOK_EOF$/{f=0}f' ufw.sh | diff - remnasetup/scripts/common/acme-hook.sh`.
 - Nodekeep (меню сервера) закрепляет `swapfile.sh`, `ipv6.sh`, `netplan-primary-ip.sh`, `ufw.sh`, `fail2ban.sh` по коммиту и SHA-256: аргументы и поведение без флагов не ломать, новые возможности — новыми флагами.
+- `autoupdate.sh`: перезагружает только свой таймер `autoupdate-reboot` (штатный `Automatic-Reboot` выключен: он считает время по поясу сервера). Все времена с суффиксом `UTC`. `remove_legacy` узнаёт прежнюю ручную настройку по содержимому файлов и переносит её в `/var/backups/autoupdate`. Не считать большие числа в awk: `mawk` из Debian 12 обрезает `%d` до 32 бит. Перед стартом таймеров нужен `reset-failed`, иначе несколько запусков подряд упираются в start limit systemd.
+- `menu.sh`: названия в таблицах берутся из `PADDED` (выровнены вручную до 20 знаков), потому что `printf %-20s` считает байты и ломает кириллицу. Новый пункт меню добавлять и туда.
 
 ## Проверка
 

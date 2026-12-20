@@ -18,7 +18,7 @@ shopt -s extglob
 
 export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:${PATH:-}"
 
-MENU_VERSION="1.0.0"
+MENU_VERSION="1.1.0"
 REPO="jorasssip/scripts"
 REF="main"
 LOG_DIR="/var/log/jorasssip-scripts"
@@ -27,16 +27,20 @@ WORK_DIR=""
 LOCAL_DIR=""
 
 # Items in execution order. id -> file / title
-IDS=(1 2 3 4 5 6)
-declare -A FILE=([1]=swapfile.sh [2]=ipv6.sh [3]=netplan-primary-ip.sh [4]=ufw.sh [5]=fail2ban.sh [6]=remnasetup.sh)
-declare -A TITLE=([1]="Swapfile" [2]="IPv6" [3]="Netplan primary IP" [4]="ufw" [5]="fail2ban" [6]="RemnaSetup")
+IDS=(1 2 3 4 5 6 7)
+declare -A FILE=([1]=swapfile.sh [2]=ipv6.sh [3]=netplan-primary-ip.sh [4]=ufw.sh [5]=fail2ban.sh [6]=remnasetup.sh [7]=autoupdate.sh)
+declare -A TITLE=([1]="Swapfile" [2]="IPv6" [3]="Netplan primary IP" [4]="ufw" [5]="fail2ban" [6]="RemnaSetup" [7]="Автообновление")
+# Titles padded to 20 columns by hand: printf %-20s counts bytes, not letters.
+declare -A PADDED=([1]="Swapfile            " [2]="IPv6                " [3]="Netplan primary IP  "
+    [4]="ufw                 " [5]="fail2ban            " [6]="RemnaSetup          " [7]="Автообновление      ")
 declare -A DESC=(
     [1]="swap-файл и vm.swappiness"
     [2]="включить / выключить IPv6"
     [3]="сменить основной исходящий IPv4"
     [4]="файрвол: SSH, 443, порт ноды для панели"
     [5]="защита SSH от перебора"
-    [6]="панель Remnawave / нода Remnanode (своё меню)")
+    [6]="панель Remnawave / нода Remnanode (своё меню)"
+    [7]="ночные обновления и плановая перезагрузка")
 PRESET=(1 2 4 5) # "a" — quick node setup
 
 SELECTED=() SKIPPED=()
@@ -67,7 +71,7 @@ usage() {
 Usage: menu.sh [options]
 
 Interactive menu for all scripts of ${REPO}:
-swapfile, ipv6, netplan-primary-ip, ufw, fail2ban.
+swapfile, ipv6, netplan-primary-ip, ufw, fail2ban, remnasetup, autoupdate.
 
 Options:
   --ref BRANCH   Download scripts from this branch/tag/commit (default: main)
@@ -185,6 +189,11 @@ v_port_list_opt() {
 v_size() { [[ $1 =~ ^[0-9]+[MmGg]?$ && ! $1 =~ ^0+[MmGg]?$ ]]; }
 v_swappiness() { [[ $1 =~ ^[0-9]{1,3}$ ]] && ((10#$1 <= 200)); }
 v_maxretry() { [[ $1 =~ ^[0-9]{1,3}$ ]] && ((10#$1 >= 1 && 10#$1 <= 100)); }
+v_time() { [[ $1 =~ ^([01][0-9]|2[0-3]):[0-5][0-9]$ ]]; }
+v_time_or_auto() { [[ $1 == "авто" ]] || v_time "$1"; }
+v_name_list_opt() { # "нет", "авто" or comma separated service/container names
+    [[ $1 == "нет" || $1 == "авто" || $1 =~ ^[A-Za-z0-9][A-Za-z0-9_.@-]*([,\ ]+[A-Za-z0-9][A-Za-z0-9_.@-]*)*$ ]]
+}
 v_duration() { [[ $1 == "-1" || $1 =~ ^[1-9][0-9]*(s|m|h|d|w|mo|y)?$ ]]; }
 
 join_commas() { # "a, b  c" -> "a,b,c"
@@ -192,6 +201,14 @@ join_commas() { # "a, b  c" -> "a,b,c"
     read -ra parts <<<"${1//,/ }"
     local IFS=,
     echo "${parts[*]}"
+}
+
+name_list_arg() {
+    case "$1" in
+        "авто") echo auto ;;
+        "нет") echo none ;;
+        *) join_commas "$1" ;;
+    esac
 }
 
 # ---------- server status ----------
@@ -301,6 +318,33 @@ status_6() {
     fi
 }
 
+status_7() {
+    local conf=/etc/jorasssip-autoupdate.conf dir=/etc/systemd/system mode time day preset text
+    if [[ $(systemctl show apt-daily.service -p ActiveState --value 2>/dev/null) == activating ]] &&
+        [[ -n $(find /proc/"$(systemctl show apt-daily.service -p MainPID --value)" -maxdepth 0 -mmin +60 2>/dev/null) ]]; then
+        echo "$RED|apt-daily завис и держит apt"
+        return
+    fi
+    if [[ -r $conf ]]; then
+        preset=$(awk -F= '$1 == "preset" { print $2 }' "$conf")
+        mode=$(awk -F= '$1 == "reboot" { print $2 }' "$conf")
+        time=$(awk -F= '$1 == "reboot_time" { print $2 }' "$conf")
+        day=$(awk -F= '$1 == "reboot_day" { print $2 }' "$conf")
+        case $mode in
+            weekly) text="перезагрузка ${day} ${time} UTC" ;;
+            needed) text="перезагрузка по необходимости ${time} UTC" ;;
+            *) text="без перезагрузок" ;;
+        esac
+        echo "$GRN|${preset} · ${text}"
+    elif [[ -f $dir/apt-daily.timer.d/night.conf ]]; then
+        echo "$GRN|настроено вручную"
+    elif systemctl is-enabled --quiet apt-daily-upgrade.timer 2>/dev/null && command -v unattended-upgrade >/dev/null 2>&1; then
+        echo "$YLW|стандартное расписание"
+    else
+        echo "$GRY|выключено"
+    fi
+}
+
 item_available() {
     [[ $1 != 3 ]] || netplan_available
 }
@@ -328,9 +372,9 @@ draw_menu() {
         mark="●"
         [[ $color == "$GRY" ]] && mark="○"
         if item_available "$id"; then
-            printf '  %s%s%s  %-20s %s%s %s%s\n' "$CYN$B" "$id" "$R" "${TITLE[$id]}" "$color" "$mark" "$text" "$R"
+            printf '  %s%s%s  %s %s%s %s%s\n' "$CYN$B" "$id" "$R" "${PADDED[$id]}" "$color" "$mark" "$text" "$R"
         else
-            printf '  %s%s  %-20s %s %s%s\n' "$GRY" "$id" "${TITLE[$id]}" "$mark" "$text" "$R"
+            printf '  %s%s  %s %s %s%s\n' "$GRY" "$id" "${PADDED[$id]}" "$mark" "$text" "$R"
         fi
     done
     echo
@@ -345,11 +389,11 @@ show_descriptions() {
     clear_screen
     draw_header
     for id in "${IDS[@]}"; do
-        printf '  %s%s%s  %s%-20s%s %s\n' "$CYN$B" "$id" "$R" "$B" "${TITLE[$id]}" "$R" "${DESC[$id]}"
+        printf '  %s%s%s  %s%s%s %s\n' "$CYN$B" "$id" "$R" "$B" "${PADDED[$id]}" "$R" "${DESC[$id]}"
     done
     echo
     printf '  %sВыбор: один пункт (4), несколько (1 4 5 или 1,4,5), диапазон (1-3), a — пресет.%s\n' "$GRY" "$R"
-    printf '  %sПорядок выполнения всегда: swap → IPv6 → netplan → ufw → fail2ban → RemnaSetup.%s\n' "$GRY" "$R"
+    printf '  %sПорядок выполнения всегда: swap → IPv6 → netplan → ufw → fail2ban → RemnaSetup → автообновление.%s\n' "$GRY" "$R"
     pause
 }
 
@@ -373,6 +417,9 @@ show_full_status() {
     else
         echo "не запущен"
     fi
+    printf '\n%s── автообновление ──%s\n' "$MAG" "$R"
+    systemctl list-timers --all --no-pager 'apt-daily*' 'autoupdate-*' 'weekly-reboot*' 2>/dev/null | sed '/^$/,$d'
+    if [[ -e /run/reboot-required ]]; then echo "система просит перезагрузку"; fi
     pause
 }
 
@@ -386,11 +433,11 @@ parse_selection() {
     for tok in ${raw//,/ }; do
         if [[ $tok == a ]]; then
             for i in "${PRESET[@]}"; do pick[$i]=1; done
-        elif [[ $tok =~ ^([1-6])-([1-6])$ ]]; then
+        elif [[ $tok =~ ^([1-7])-([1-7])$ ]]; then
             a=${BASH_REMATCH[1]} b=${BASH_REMATCH[2]}
             ((a <= b)) || return 1
             for ((i = a; i <= b; i++)); do pick[$i]=1; done
-        elif [[ $tok =~ ^[1-6]$ ]]; then
+        elif [[ $tok =~ ^[1-7]$ ]]; then
             pick[$tok]=1
         else
             return 1
@@ -495,6 +542,57 @@ configure_6() {
     ARGS[6]=""
 }
 
+configure_7() {
+    local choice preset mode time day list args def_mode=1 def_time="" def_day=6
+    section 7
+    choice=$(ask_choice "Пресет" 1 \
+        "1|нода (перезагрузка, только если система просит)" \
+        "2|панель (перезагрузка по субботам)" \
+        "3|бот (по субботам, службы бота не перезапускаются сами)" \
+        "4|страница подписок (по субботам, проверка контейнеров после запуска)" \
+        "5|сайт (перезагрузка, только если система просит)" \
+        "6|мониторинг (перезагрузка по воскресеньям)" \
+        "7|убрать автообновление (вернуть настройки системы)")
+    case $choice in
+        1) preset=node ;;
+        2) preset=panel def_mode=2 def_time="02:05" ;;
+        3) preset=bot def_mode=2 def_time="02:05" ;;
+        4) preset=sub def_mode=2 def_time="02:05" ;;
+        5) preset=site def_time="02:00" ;;
+        6) preset=monitor def_mode=2 def_time="02:00" def_day=7 ;;
+        7) ARGS[7]="--uninstall --yes"; return ;;
+    esac
+    args="--preset $preset"
+    printf '    %sОбновления каждую ночь в 00:00 и 01:00 UTC (03:00 и 04:00 МСК). Пояс сервера станет UTC.%s\n' "$GRY" "$R" >/dev/tty
+    mode=$(ask_choice "Перезагрузка" "$def_mode" "1|только если система просит (новое ядро, libc)" "2|раз в неделю" "3|никогда, только вручную")
+    case $mode in
+        1) args+=" --reboot needed" ;;
+        2)
+            day=$(ask_choice "День" "$def_day" "1|понедельник" "2|вторник" "3|среда" "4|четверг" "5|пятница" "6|суббота" "7|воскресенье")
+            local days=(- Mon Tue Wed Thu Fri Sat Sun)
+            args+=" --reboot weekly --reboot-day ${days[$day]}"
+            ;;
+        3) args+=" --reboot never" ;;
+    esac
+    if [[ $mode != 3 ]]; then
+        if [[ $preset == node ]]; then
+            printf '    %sавто — своё время для каждого сервера, 02:00-03:50 UTC, чтобы ноды не ушли разом.%s\n' "$GRY" "$R" >/dev/tty
+            time=$(ask_valid "Время перезагрузки, UTC (МСК минус 3 часа)" "авто" v_time_or_auto "Формат ЧЧ:ММ, например 02:00, или авто")
+        else
+            time=$(ask_valid "Время перезагрузки, UTC (МСК минус 3 часа)" "$def_time" v_time "Формат ЧЧ:ММ, например 02:00")
+        fi
+        [[ $time == "авто" ]] || args+=" --reboot-time $time"
+    fi
+    if [[ $preset == bot ]]; then
+        list=$(ask_valid "Службы бота, которые не перезапускать (авто / нет / список через запятую)" "авто" v_name_list_opt "Например bot.service,bot1.service")
+        args+=" --no-restart $(name_list_arg "$list")"
+    elif [[ $preset == sub ]]; then
+        list=$(ask_valid "Контейнеры для проверки (авто = все запущенные / нет / список через запятую)" "авто" v_name_list_opt "Например caddy,remnawave-subscription-page")
+        args+=" --containers $(name_list_arg "$list")"
+    fi
+    ARGS[7]="$args --yes"
+}
+
 # ---------- running ----------
 
 script_path() { # download (or locate) script, print its path
@@ -532,7 +630,7 @@ print_queue() {
     printf '\n  %sОчередь выполнения:%s\n' "$B" "$R"
     for id in "${SELECTED[@]}"; do
         n=$((n + 1))
-        printf '    %s%d.%s %-20s %s%s %s%s\n' "$CYN" "$n" "$R" "${TITLE[$id]}" "$GRY" "${FILE[$id]}" "${ARGS[$id]}" "$R"
+        printf '    %s%d.%s %s %s%s %s%s\n' "$CYN" "$n" "$R" "${PADDED[$id]}" "$GRY" "${FILE[$id]}" "${ARGS[$id]}" "$R"
     done
     echo
 }
@@ -583,13 +681,13 @@ print_results() {
         case "${RESULT[$id]:-skip}" in
             ok)
                 n_ok=$((n_ok + 1))
-                printf '  %s✔%s  %-20s %s%4ss%s\n' "$GRN" "$R" "${TITLE[$id]}" "$GRY" "${DURATION[$id]}" "$R"
+                printf '  %s✔%s  %s %s%4ss%s\n' "$GRN" "$R" "${PADDED[$id]}" "$GRY" "${DURATION[$id]}" "$R"
                 ;;
             fail)
                 n_fail=$((n_fail + 1))
-                printf '  %s✘%s  %-20s %s%4ss  ошибка%s\n' "$RED" "$R" "${TITLE[$id]}" "$RED" "${DURATION[$id]}" "$R"
+                printf '  %s✘%s  %s %s%4ss  ошибка%s\n' "$RED" "$R" "${PADDED[$id]}" "$RED" "${DURATION[$id]}" "$R"
                 ;;
-            *) printf '  %s–  %-20s    не запускался%s\n' "$GRY" "${TITLE[$id]}" "$R" ;;
+            *) printf '  %s–  %s    не запускался%s\n' "$GRY" "${PADDED[$id]}" "$R" ;;
         esac
     done
     echo
