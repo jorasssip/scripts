@@ -380,7 +380,7 @@ After=apt-daily.service apt-daily-upgrade.service
 Type=oneshot
 $condition
 # skip this time if apt/dpkg is being used manually
-ExecCondition=/bin/sh -c '! fuser -s /var/lib/dpkg/lock-frontend /var/lib/dpkg/lock'
+ExecCondition=/bin/sh -c '! fuser -s /var/lib/dpkg/lock-frontend /var/lib/dpkg/lock /var/lib/apt/lists/lock'
 ExecStart=/bin/systemctl --no-block reboot
 EOF
     cat >"$UNIT_DIR/$REBOOT_UNIT.timer" <<EOF
