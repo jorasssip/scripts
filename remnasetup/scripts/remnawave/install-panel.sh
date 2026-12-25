@@ -36,7 +36,7 @@ check_component() {
 install_docker() {
     if ! command -v docker &> /dev/null; then
         info "$(get_string "install_panel_installing_docker")"
-        curl -fsSL https://get.docker.com | sh || {
+        install_docker_engine || {
             error "Docker installation failed"
             exit 1
         }

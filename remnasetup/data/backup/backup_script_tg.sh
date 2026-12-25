@@ -92,7 +92,13 @@ EOF
 fi
 
 if [ -n "$BOT_TOKEN" ] && [ -n "$CHAT_ID" ]; then
-  curl -F "chat_id=$CHAT_ID" -F "caption=$MSG" -F document=@"$BACKUP_DIR/$FINAL_ARCHIVE" "https://api.telegram.org/bot$BOT_TOKEN/sendDocument"
+  RESPONSE=$(curl -sS -F "chat_id=$CHAT_ID" -F "caption=$MSG" -F document=@"$BACKUP_DIR/$FINAL_ARCHIVE" "https://api.telegram.org/bot$BOT_TOKEN/sendDocument" 2>&1)
+  if [[ "$RESPONSE" != *'"ok":true'* ]]; then
+    # e.g. the archive is over the 50 MB limit of bots; the local copy is kept
+    echo "[$(date)] Telegram upload FAILED: $FINAL_ARCHIVE ($ARCHIVE_SIZE): ${RESPONSE//$BOT_TOKEN/***}" >&2
+    exit 1
+  fi
+  echo "[$(date)] Telegram upload OK: $FINAL_ARCHIVE ($ARCHIVE_SIZE)"
 fi
 
 exit 0 

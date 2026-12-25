@@ -51,11 +51,23 @@ if [[ ! "$REF" =~ ^[A-Za-z0-9._/-]+$ || "$REF" == *..* ]]; then
     fail "REMNASETUP_REF contains unsafe characters."
 fi
 
+# DPkg::Lock::Timeout does not cover the package list lock of `apt-get update`: retry (up to 3 min).
+apt_update() {
+    local out i
+    for ((i = 0; i < 36; i++)); do
+        out=$(LC_ALL=C apt-get -qq -o DPkg::Lock::Timeout=180 update 2>&1) && return 0
+        [[ $out == *"Could not get lock"* || $out == *"Unable to lock"* ]] || break
+        sleep 5
+    done
+    printf '%s\n' "$out" >&2
+    return 1
+}
+
 APT_UPDATED=0
 need() { # command package
     command -v "$1" >/dev/null 2>&1 && return 0
     if ((APT_UPDATED == 0)); then
-        DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=180 update -qq >/dev/null || fail "apt-get update failed."
+        apt_update || fail "apt-get update failed."
         APT_UPDATED=1
     fi
     info "Installing $2..."

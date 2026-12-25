@@ -161,14 +161,14 @@ done
 
 if ! command -v docker &>/dev/null; then
     warn "$(get_string "restore_docker_not_found")"
-    sudo curl -fsSL https://get.docker.com | sh
-    sudo systemctl start docker
-    sudo systemctl enable docker
+    install_docker_engine || { error "Docker installation failed"; exit 1; }
+    systemctl start docker
+    systemctl enable docker
 fi
 
 if ! command -v 7z &>/dev/null; then
     warn "$(get_string "restore_7z_not_found")"
-    sudo apt-get install -y p7zip-full
+    apt-get install -y p7zip-full
 fi
 
 if [ ! -d "$REMWAVE_DIR" ]; then
@@ -178,8 +178,11 @@ fi
 
 info "$(get_string "restore_checking_archive")"
 TMP_RESTORE_DIR="$WORK_DIR/unpack"
+# leftovers of an interrupted restore: 7z would ask about overwriting (invisibly, and hang),
+# or an old dump could be picked instead of the chosen one
+rm -rf "$WORK_DIR"
 mkdir -p "$TMP_RESTORE_DIR"
-7z x -p"$PASSWORD" "$ARCHIVE_PATH" -o"$TMP_RESTORE_DIR" >/dev/null 2>&1
+7z x -y -p"$PASSWORD" "$ARCHIVE_PATH" -o"$TMP_RESTORE_DIR" >/dev/null 2>&1
 if [ $? -ne 0 ]; then
     error "$(get_string "restore_invalid_password")"
     read -n 1 -s -r -p "$(get_string "restore_press_key")"; exit 1

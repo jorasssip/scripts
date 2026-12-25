@@ -64,6 +64,39 @@ write_sysctl_conf() {
     sysctl -q -p "$file" >/dev/null 2>&1 || true
 }
 
+# Every apt-get call of RemnaSetup waits for a busy apt (nightly updates on a fresh server)
+# instead of failing. DPkg::Lock::Timeout does not cover the list lock of `update`: retry it.
+apt-get() {
+    local arg out rc=1 i
+    for arg in "$@"; do [[ "$arg" == -* ]] || break; done
+    if [[ "$arg" != update ]]; then
+        command apt-get -o DPkg::Lock::Timeout=300 "$@"
+        return
+    fi
+    for ((i = 0; i < 60; i++)); do
+        out=$(LC_ALL=C command apt-get "$@" 2>&1)
+        rc=$?
+        [[ $rc -ne 0 && ( "$out" == *"Could not get lock"* || "$out" == *"Unable to lock"* ) ]] || break
+        sleep 5
+    done
+    [[ -z "$out" ]] || printf '%s\n' "$out"
+    return $rc
+}
+
+# Official Docker install script. Downloaded first: `curl | sh` reports success even when
+# the download fails (sh runs an empty script).
+install_docker_engine() {
+    local script conf rc=1
+    script=$(mktemp) && conf=$(mktemp) || return 1
+    echo 'DPkg::Lock::Timeout "300";' > "$conf"
+    chmod 644 "$conf"
+    if curl -fsSL --retry 3 https://get.docker.com -o "$script" && [ -s "$script" ]; then
+        APT_CONFIG="$conf" sh "$script" && command -v docker >/dev/null 2>&1 && rc=0
+    fi
+    rm -f "$script" "$conf"
+    return $rc
+}
+
 ACME_HOOK="/usr/local/sbin/remnasetup-acme-hook"
 
 # Install remnasetup-acme-hook and link it into certbot's renewal-hooks directories: every
@@ -308,3 +341,4 @@ export -f ensure_package
 export -f is_non_interactive
 export -f pause_press_key
 export -f nas_substep
+export -f apt-get install_docker_engine

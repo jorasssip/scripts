@@ -87,7 +87,8 @@ fi
 if [[ "$S3_KEEP" =~ ^[0-9]+$ ]] && [ "$S3_KEEP" -gt 0 ]; then
     OBJECTS=$(aws s3 ls "s3://${S3_BUCKET}/${S3_PREFIX}/" \
         --endpoint-url "$S3_ENDPOINT" \
-        --region "${S3_REGION:-us-east-1}" 2>/dev/null | sort | awk '{print $NF}')
+        --region "${S3_REGION:-us-east-1}" 2>/dev/null | sort | awk '{print $NF}' |
+        grep -E '^remnawave-backup-[0-9_-]+\.7z$') # never touch other files in this path
 
     COUNT=$(echo "$OBJECTS" | wc -l)
 

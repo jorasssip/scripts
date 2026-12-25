@@ -24,8 +24,8 @@ uninstall_warp_native() {
     systemctl disable wg-quick@warp &>/dev/null || true
 
     rm -f /etc/wireguard/warp.conf &>/dev/null
-    # keep the registered WARP account so reconfiguring does not create a new one
-    find /etc/wireguard -mindepth 1 -maxdepth 1 ! -name wgcf-account.toml -exec rm -rf {} + 2>/dev/null || true
+    # Everything else in /etc/wireguard stays: the registered WARP account (reconfiguring
+    # does not create a new one) and WireGuard tunnels that are not ours.
     rm -f /usr/local/bin/wgcf &>/dev/null
     rm -f wgcf-account.toml wgcf-profile.conf &>/dev/null
 
@@ -33,9 +33,11 @@ uninstall_warp_native() {
     rm -f /etc/cron.d/warp-native &>/dev/null
     rm -rf /opt/warp-native &>/dev/null
 
-    info "$(get_string "warp_native_removing_packages")"
-    DEBIAN_FRONTEND=noninteractive apt-get remove --purge -y wireguard &>/dev/null || true
-    DEBIAN_FRONTEND=noninteractive apt-get autoremove -y &>/dev/null || true
+    if ! compgen -G "/etc/wireguard/*.conf" >/dev/null; then
+        info "$(get_string "warp_native_removing_packages")"
+        DEBIAN_FRONTEND=noninteractive apt-get remove --purge -y wireguard &>/dev/null || true
+        DEBIAN_FRONTEND=noninteractive apt-get autoremove -y &>/dev/null || true
+    fi
 
     success "$(get_string "warp_native_uninstall_complete")"
 }

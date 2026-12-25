@@ -15,7 +15,7 @@ check_docker() {
 
 install_docker() {
     info "$(get_string "install_node_installing_docker")"
-    curl -fsSL https://get.docker.com | sh || {
+    install_docker_engine || {
         error "$(get_string "install_node_docker_error")"
         exit 1
     }
@@ -128,7 +128,10 @@ install_caddy() {
     curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/gpg.key' | gpg --yes --dearmor -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg
     curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt' | tee /etc/apt/sources.list.d/caddy-stable.list
     apt-get update -y
-    apt-get install -y caddy
+    if ! apt-get install -y caddy || ! command -v caddy >/dev/null 2>&1; then
+        error "Caddy installation failed"
+        exit 1
+    fi
 
     success "$(get_string "install_caddy_node_installed")"
 }
@@ -140,14 +143,20 @@ update_caddy_config() {
     sed -i "s/\$MONITOR_PORT/$MONITOR_PORT/g" /etc/caddy/Caddyfile
     # before the restart: Caddy requests the certificate right away
     ufw_allow_http_permanent
-    systemctl restart caddy
+    if ! systemctl restart caddy; then
+        error "Caddy did not start: journalctl -u caddy -n 50"
+        exit 1
+    fi
     success "$(get_string "install_caddy_node_config_updated")"
 }
 
 install_nginx() {
     info "$(get_string "install_nginx_node_installing")"
     apt-get update -y
-    apt-get install -y nginx
+    apt-get install -y nginx || {
+        error "Nginx installation failed"
+        exit 1
+    }
     success "$(get_string "install_nginx_node_installed")"
 }
 
@@ -418,7 +427,10 @@ update_nginx_config() {
         exit 1
     }
 
-    systemctl restart nginx
+    if ! systemctl restart nginx; then
+        error "Nginx did not start: journalctl -u nginx -n 50"
+        exit 1
+    fi
     systemctl enable nginx
     success "$(get_string "install_nginx_node_config_updated")"
 }

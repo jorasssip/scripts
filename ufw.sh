@@ -147,6 +147,18 @@ pkg_installed() {
     dpkg-query -W -f='${Status}' "$1" 2>/dev/null | grep -q '^install ok installed$'
 }
 
+# DPkg::Lock::Timeout does not cover the package list lock of `apt-get update`: retry (up to 3 min).
+apt_update() {
+    local out i
+    for ((i = 0; i < 36; i++)); do
+        out=$(LC_ALL=C apt-get "${APT_OPTS[@]}" update 2>&1) && return 0
+        [[ $out == *"Could not get lock"* || $out == *"Unable to lock"* ]] || break
+        sleep 5
+    done
+    printf '%s\n' "$out" >&2
+    return 1
+}
+
 # Install ufw (and sudo, if missing). Runs apt-get update only when something is missing.
 install_packages() {
     local pkgs=() p
@@ -159,7 +171,7 @@ install_packages() {
     fi
     info "Installing: ${pkgs[*]}"
     export DEBIAN_FRONTEND=noninteractive
-    apt-get "${APT_OPTS[@]}" update >/dev/null || die "apt-get update failed."
+    apt_update || die "apt-get update failed."
     apt-get "${APT_OPTS[@]}" install --no-install-recommends "${pkgs[@]}" >/dev/null ||
         die "Failed to install: ${pkgs[*]}"
     command -v ufw >/dev/null 2>&1 || die "ufw is not available after installation."

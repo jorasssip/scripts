@@ -243,6 +243,18 @@ apt_busy() {
     fuser -s /var/lib/dpkg/lock-frontend /var/lib/dpkg/lock /var/lib/apt/lists/lock 2>/dev/null
 }
 
+# DPkg::Lock::Timeout does not cover the package list lock of `apt-get update`: retry (up to 3 min).
+apt_update() {
+    local out i
+    for ((i = 0; i < 36; i++)); do
+        out=$(LC_ALL=C apt-get -y -qq -o DPkg::Lock::Timeout=300 update 2>&1) && return 0
+        [[ $out == *"Could not get lock"* || $out == *"Unable to lock"* ]] || break
+        sleep 5
+    done
+    printf '%s\n' "$out" >&2
+    return 1
+}
+
 install_packages() {
     local need=() p
     for p in unattended-upgrades psmisc; do
@@ -251,7 +263,7 @@ install_packages() {
     ((${#need[@]})) || return 0
     info "Installing: ${need[*]}"
     export DEBIAN_FRONTEND=noninteractive
-    apt-get -y -qq -o DPkg::Lock::Timeout=300 update >/dev/null || die "apt-get update failed."
+    apt_update || die "apt-get update failed."
     apt-get -y -qq -o DPkg::Lock::Timeout=300 install "${need[@]}" >/dev/null || die "Could not install: ${need[*]}"
     ok "Installed: ${need[*]}"
 }

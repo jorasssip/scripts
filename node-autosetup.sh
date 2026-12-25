@@ -22,7 +22,7 @@ set -Euo pipefail
 # which works even when the script was started as `bash <(curl ...)`.
 
 nas_globals() {
-    NAS_VERSION="1.1.0"
+    NAS_VERSION="1.1.1"
     REPO="jorasssip/scripts"
     UNIT="node-autosetup"
     BIN="/usr/local/sbin/node-autosetup"
@@ -342,9 +342,11 @@ nas_installed_secret_key() {
     return 1
 }
 
-nas_ini_value() { # file key
+nas_ini_value() { # file key -> value, returns 1 when the key is missing
+    local v
     [[ -r $1 ]] || return 1
-    sed -n -E "s/^[[:space:]]*$2[[:space:]]*=[[:space:]]*//p" "$1" | head -n1 | tr -d '\r'
+    v=$(sed -n -E "s/^[[:space:]]*$2[[:space:]]*=[[:space:]]*//p" "$1" | head -n1 | tr -d '\r')
+    [[ -n $v ]] && printf '%s' "$v"
 }
 
 # KEEP_*: read the current secret on the server; it never leaves the server.
@@ -428,7 +430,8 @@ nas_preflight() {
         if ! command -v netplan >/dev/null 2>&1; then
             nas_check netplan fail "PRIMARY_IPV4 needs netplan (Ubuntu); this server has no netplan"
         elif ! nas_local_ipv4s | grep -qxF "${CFG[PRIMARY_IPV4]}"; then
-            nas_check netplan fail "${CFG[PRIMARY_IPV4]} is not assigned to any interface"
+            # normal case: netplan-primary-ip.sh adds the address itself (and rolls back on failure)
+            nas_check netplan warn "${CFG[PRIMARY_IPV4]} is not on an interface yet and will be added; the provider must have issued it to this server"
         else
             nas_check netplan ok "${CFG[PRIMARY_IPV4]} is assigned"
         fi
@@ -668,11 +671,23 @@ nas_step_files() {
     for s in "${STEPS[@]}"; do nas_step_file "$s"; done
 }
 
+# DPkg::Lock::Timeout does not cover the package list lock of `apt-get update`: retry (up to 3 min).
+nas_apt_update() {
+    local out i
+    for ((i = 0; i < 36; i++)); do
+        out=$(LC_ALL=C apt-get -qq -o DPkg::Lock::Timeout=300 update 2>&1) && return 0
+        [[ $out == *"Could not get lock"* || $out == *"Unable to lock"* ]] || break
+        sleep 5
+    done
+    printf '%s\n' "$out" >&2
+    return 1
+}
+
 nas_ensure_curl() {
     [[ -n $LOCAL_DIR ]] && return 0
     command -v curl >/dev/null 2>&1 && return 0
     nas_info "Installing curl..."
-    apt-get -o DPkg::Lock::Timeout=300 update -qq >/dev/null &&
+    nas_apt_update &&
         apt-get -o DPkg::Lock::Timeout=300 install -y -qq curl >/dev/null
 }
 

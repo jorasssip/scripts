@@ -59,16 +59,16 @@ for cmd in docker 7z; do
     if ! command -v $cmd &>/dev/null; then
         warn "$(get_string "backup_cmd_not_found" "$cmd")"
         if command -v apt-get &>/dev/null; then
-            sudo apt-get update
+            apt-get update
             if [ "$cmd" = "7z" ]; then
-                sudo apt-get install -y p7zip-full
+                apt-get install -y p7zip-full
             else
-                sudo apt-get install -y $cmd
+                apt-get install -y $cmd
             fi
         elif command -v yum &>/dev/null; then
-            sudo yum install -y $cmd
+            yum install -y $cmd
         elif command -v apk &>/dev/null; then
-            sudo apk add $cmd
+            apk add $cmd
         else
             error "$(get_string "backup_install_failed" "$cmd")"
             read -n 1 -s -r -p "$(get_string "backup_press_key")"; exit 1

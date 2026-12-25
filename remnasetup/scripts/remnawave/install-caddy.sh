@@ -3,6 +3,7 @@
 source "/opt/remnasetup/scripts/common/colors.sh"
 source "/opt/remnasetup/scripts/common/functions.sh"
 source "/opt/remnasetup/scripts/common/languages.sh"
+source "/opt/remnasetup/scripts/common/panel.sh"
 
 REINSTALL_CADDY=false
 
@@ -13,15 +14,6 @@ check_component() {
             question "$(get_string "install_caddy_reinstall")"
             REINSTALL="$REPLY"
             if [[ "$REINSTALL" == "y" || "$REINSTALL" == "Y" ]]; then
-                warn "$(get_string "install_caddy_stopping")"
-                if [ -f "/opt/remnawave/caddy/docker-compose.yml" ]; then
-                    cd /opt/remnawave/caddy && docker compose down
-                fi
-                if docker ps -a --format '{{.Names}}' | grep -q "remnawave-caddy\|caddy"; then
-                    docker rmi caddy:2.9 2>/dev/null || true
-                fi
-                rm -f /opt/remnawave/caddy/Caddyfile
-                rm -f /opt/remnawave/caddy/docker-compose.yml
                 REINSTALL_CADDY=true
                 break
             elif [[ "$REINSTALL" == "n" || "$REINSTALL" == "N" ]]; then
@@ -40,31 +32,20 @@ check_component() {
 install_docker() {
     if ! command -v docker &> /dev/null; then
         info "$(get_string "install_caddy_installing")"
-        curl -fsSL https://get.docker.com | sh
+        install_docker_engine || { error "Docker installation failed"; exit 1; }
     fi
 }
 
 install_caddy() {
     if [ "$REINSTALL_CADDY" = true ]; then
         info "$(get_string "install_caddy_installing")"
-        mkdir -p /opt/remnawave/caddy
-        cd /opt/remnawave/caddy
+        # the running Caddy is stopped only now, when all the answers are known
+        if [ -f /opt/remnawave/caddy/docker-compose.yml ]; then
+            warn "$(get_string "install_caddy_stopping")"
+            (cd /opt/remnawave/caddy && docker compose down) || true
+        fi
 
-        cp "/opt/remnasetup/data/caddy/caddyfile" Caddyfile
-        cp "/opt/remnasetup/data/docker/caddy-compose.yml" docker-compose.yml
-
-        if [[ -n "$PANEL_DOMAIN" ]]; then
-            sed -i "s|\$PANEL_DOMAIN|$PANEL_DOMAIN|g" Caddyfile
-        fi
-        if [[ -n "$SUB_DOMAIN" ]]; then
-            sed -i "s|\$SUB_DOMAIN|$SUB_DOMAIN|g" Caddyfile
-        fi
-        if [[ -n "$PANEL_PORT" ]]; then
-            sed -i "s|\$PANEL_PORT|$PANEL_PORT|g" Caddyfile
-        fi
-        if [[ -n "$SUB_PORT" ]]; then
-            sed -i "s|\$SUB_PORT|$SUB_PORT|g" Caddyfile
-        fi
+        panel_write_caddy
 
         cd /opt/remnawave/caddy && docker compose up -d
     fi
@@ -93,7 +74,7 @@ main() {
             question "$(get_string "install_caddy_enter_panel_port") [$current_port]"
             PANEL_PORT="${REPLY:-$current_port}"
             if [[ "$PANEL_PORT" == "n" || "$PANEL_PORT" == "N" ]]; then
-                PANEL_PORT=""
+                PANEL_PORT="$current_port"
                 break
             fi
             is_valid_port "$PANEL_PORT" && break
@@ -104,19 +85,26 @@ main() {
         PANEL_PORT=""
     fi
 
-    question "$(get_string "install_caddy_enter_sub_domain")"
-    SUB_DOMAIN="$REPLY"
+    # default = the subscription page installed next to the panel ("n" = none)
+    panel_detect_subscription
+    question "$(get_string "install_caddy_enter_sub_domain")${SUB_DOMAIN:+ [$SUB_DOMAIN]}"
+    SUB_DOMAIN="${REPLY:-$SUB_DOMAIN}"
     if [[ "$SUB_DOMAIN" != "n" && "$SUB_DOMAIN" != "N" && -n "$SUB_DOMAIN" ]]; then
-        question "$(get_string "install_caddy_enter_sub_port")"
-        SUB_PORT="$REPLY"
-        if [[ "$SUB_PORT" == "n" || "$SUB_PORT" == "N" ]]; then
-            SUB_PORT=""
-        else
-            SUB_PORT=${SUB_PORT:-3010}
-        fi
+        local sub_port="${SUB_PORT:-3010}"
+        while true; do
+            question "$(get_string "install_caddy_enter_sub_port") [$sub_port]"
+            SUB_PORT="${REPLY:-$sub_port}"
+            is_valid_port "$SUB_PORT" && break
+            warn "$(get_string "install_full_node_port_must_be_number")"
+        done
     else
         SUB_DOMAIN=""
         SUB_PORT=""
+    fi
+
+    if [[ -z "$PANEL_DOMAIN" && -z "$SUB_DOMAIN" ]]; then
+        error "No domain entered, nothing was changed / Домены не указаны, ничего не изменено"
+        exit 1
     fi
 
     if ! check_docker; then

@@ -68,7 +68,7 @@ check_component() {
 install_docker() {
     if ! command -v docker &> /dev/null; then
         info "$(get_string "install_full_installing_docker")"
-        curl -fsSL https://get.docker.com | sh || {
+        install_docker_engine || {
             error "Docker installation failed"
             exit 1
         }
@@ -93,11 +93,8 @@ install_components() {
         mkdir -p /opt/remnawave/caddy
         cd /opt/remnawave/caddy || exit 1
 
-        cp "/opt/remnasetup/data/caddy/caddyfile" Caddyfile
-        cp "/opt/remnasetup/data/docker/caddy-compose.yml" docker-compose.yml
-
-        sed -i "s|\$PANEL_DOMAIN|$PANEL_DOMAIN|g" Caddyfile
-        sed -i "s|\$PANEL_PORT|$PANEL_PORT|g" Caddyfile
+        panel_detect_subscription
+        panel_write_caddy
 
         docker compose up -d
     fi

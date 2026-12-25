@@ -172,4 +172,56 @@ panel_ask_port() {
     done
 }
 
+# Write Caddyfile and docker-compose.yml to /opt/remnawave/caddy for PANEL_DOMAIN/PANEL_PORT
+# and/or SUB_DOMAIN/SUB_PORT (empty domain = no such site).
+panel_write_caddy() {
+    local dir="$PANEL_DIR/caddy" tpl="/opt/remnasetup/data/caddy/caddyfile"
+    local panel_host=remnawave sub_host=remnawave-subscription-page
+    mkdir -p "$dir" || return 1
+    if [ -f "$PANEL_DIR/docker-compose.yml" ]; then
+        cp "/opt/remnasetup/data/docker/caddy-compose.yml" "$dir/docker-compose.yml"
+    else
+        # no panel here, so no remnawave-network: host network, sites are on 127.0.0.1
+        panel_host=127.0.0.1 sub_host=127.0.0.1
+        cat > "$dir/docker-compose.yml" <<'COMPOSE'
+services:
+    caddy:
+        image: caddy:2.9
+        container_name: 'caddy'
+        restart: always
+        network_mode: host
+        volumes:
+            - ./Caddyfile:/etc/caddy/Caddyfile
+            - caddy-ssl-data:/data
+
+volumes:
+    caddy-ssl-data:
+        name: caddy-ssl-data
+COMPOSE
+    fi
+    {
+        if [[ -n "$PANEL_DOMAIN" ]]; then
+            awk '/^:443 [{]/ { exit } { print }' "$tpl" |
+                sed -e "s|\$PANEL_DOMAIN|$PANEL_DOMAIN|g" -e "s|http://remnawave:\$PANEL_PORT|http://$panel_host:$PANEL_PORT|g"
+        fi
+        if [[ -n "$SUB_DOMAIN" ]]; then
+            printf 'https://%s {\n    encode\n    reverse_proxy * http://%s:%s\n}\n\n' "$SUB_DOMAIN" "$sub_host" "$SUB_PORT"
+        fi
+        awk '/^:443 [{]/ { f = 1 } f' "$tpl"
+        echo
+    } > "$dir/Caddyfile"
+}
+
+# Domain and port of the subscription page installed next to the panel (SUB_DOMAIN/SUB_PORT,
+# empty when there is none), so that rewriting the Caddyfile does not take it offline.
+panel_detect_subscription() {
+    SUB_DOMAIN="" SUB_PORT=""
+    [ -f "$PANEL_DIR/subscription/docker-compose.yml" ] || return 0
+    SUB_DOMAIN=$(env_value "$PANEL_ENV" SUB_PUBLIC_DOMAIN)
+    SUB_DOMAIN="${SUB_DOMAIN%%/*}"
+    [[ "$SUB_DOMAIN" != "$PANEL_DOMAIN" ]] || SUB_DOMAIN=""
+    SUB_PORT=$(env_value "$PANEL_DIR/subscription/.env" APP_PORT)
+    SUB_PORT="${SUB_PORT:-3010}"
+}
+
 export -f env_value

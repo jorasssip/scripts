@@ -53,6 +53,18 @@ if [[ $MODE == 2 && -n $NEW_IP ]]; then
   die "Для режима отката IP указывать не нужно."
 fi
 
+# DPkg::Lock::Timeout does not cover the package list lock of `apt-get update`: retry (up to 3 min).
+apt_update() {
+  local out i
+  for ((i = 0; i < 36; i++)); do
+    out=$(LC_ALL=C apt-get -qq -o DPkg::Lock::Timeout=180 update 2>&1) && return 0
+    [[ $out == *"Could not get lock"* || $out == *"Unable to lock"* ]] || break
+    sleep 5
+  done
+  printf '%s\n' "$out" >&2
+  return 1
+}
+
 APT_UPDATED=0
 install_apt_package() {
   local package=$1
@@ -60,10 +72,10 @@ install_apt_package() {
   export DEBIAN_FRONTEND=noninteractive
   if (( APT_UPDATED == 0 )); then
     say_info "Обновляю список пакетов..."
-    apt-get update -qq || die "Не удалось обновить список пакетов."
+    apt_update || die "Не удалось обновить список пакетов."
     APT_UPDATED=1
   fi
-  apt-get install -y -qq "$package" || die "Не удалось установить $package."
+  apt-get -o DPkg::Lock::Timeout=180 install -y -qq "$package" || die "Не удалось установить $package."
 }
 
 if ! python3 -c 'import yaml' >/dev/null 2>&1; then

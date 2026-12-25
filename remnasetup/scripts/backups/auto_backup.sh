@@ -80,18 +80,18 @@ ensure_cron_installed() {
     if ! command -v crontab &>/dev/null; then
         info "$(get_string auto_backup_cron_not_found)"
         if command -v apt-get &>/dev/null; then
-            sudo apt-get update
-            sudo apt-get install -y cron
-            sudo systemctl enable cron
-            sudo systemctl start cron
+            apt-get update
+            apt-get install -y cron
+            systemctl enable cron
+            systemctl start cron
         elif command -v yum &>/dev/null; then
-            sudo yum install -y cronie
-            sudo systemctl enable crond
-            sudo systemctl start crond
+            yum install -y cronie
+            systemctl enable crond
+            systemctl start crond
         elif command -v apk &>/dev/null; then
-            sudo apk add dcron
-            sudo rc-update add crond
-            sudo service crond start
+            apk add dcron
+            rc-update add crond
+            service crond start
         else
             error "$(get_string auto_backup_cron_install_failed)"
             exit 1
@@ -114,16 +114,16 @@ ensure_backup_dependencies() {
     for cmd in docker tar 7z; do
         if ! command -v $cmd &>/dev/null; then
             if command -v apt-get &>/dev/null; then
-                sudo apt-get update
+                apt-get update
                 if [ "$cmd" = "7z" ]; then
-                    sudo apt-get install -y p7zip-full
+                    apt-get install -y p7zip-full
                 else
-                    sudo apt-get install -y $cmd
+                    apt-get install -y $cmd
                 fi
             elif command -v yum &>/dev/null; then
-                sudo yum install -y $cmd
+                yum install -y $cmd
             elif command -v apk &>/dev/null; then
-                sudo apk add $cmd
+                apk add $cmd
             else
                 exit 1
             fi
@@ -269,12 +269,12 @@ elif [ "$DEST_CHOICE" = "2" ]; then
     if ! command -v aws &>/dev/null; then
         info "$(get_string "auto_backup_s3_installing_awscli")"
         if command -v apt-get &>/dev/null; then
-            sudo apt-get update
-            sudo apt-get install -y awscli
+            apt-get update
+            apt-get install -y awscli
         elif command -v yum &>/dev/null; then
-            sudo yum install -y awscli
+            yum install -y awscli
         elif command -v apk &>/dev/null; then
-            sudo apk add aws-cli
+            apk add aws-cli
         fi
         if ! command -v aws &>/dev/null; then
             error "$(get_string "auto_backup_s3_awscli_failed")"

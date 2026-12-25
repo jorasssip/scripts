@@ -477,11 +477,10 @@ main() {
     
     if [[ "$SKIP_REMNANODE" != "true" ]]; then
         nas_substep node
-        if [[ "$UPDATE_REMNANODE" == "true" ]]; then
-            cd /opt/remnanode
-            docker compose down
-            rm -f docker-compose.yml
-            rm -f .env
+        # UPDATE_REMNANODE=true is also the non-interactive default on a server without a node
+        if [[ "$UPDATE_REMNANODE" == "true" && -f /opt/remnanode/docker-compose.yml ]]; then
+            (cd /opt/remnanode && docker compose down) || true
+            rm -f /opt/remnanode/docker-compose.yml /opt/remnanode/.env
         fi
         install_remnanode
     fi

@@ -14,11 +14,6 @@ check_component() {
             question "$(get_string install_subscription_reinstall)"
             REINSTALL="$REPLY"
             if [[ "$REINSTALL" == "y" || "$REINSTALL" == "Y" ]]; then
-                warn "$(get_string install_subscription_stopping)"
-                cd /opt/remnawave/subscription && docker compose down
-                docker rmi remnawave/subscription-page:latest 2>/dev/null || true
-                rm -f /opt/remnawave/subscription/.env
-                rm -f /opt/remnawave/subscription/docker-compose.yml
                 REINSTALL_SUBSCRIPTION=true
                 break
             elif [[ "$REINSTALL" == "n" || "$REINSTALL" == "N" ]]; then
@@ -37,7 +32,7 @@ check_component() {
 install_docker() {
     if ! command -v docker &> /dev/null; then
         info "$(get_string install_subscription_installing_docker)"
-        curl -fsSL https://get.docker.com | sh
+        install_docker_engine || { error "Docker installation failed"; exit 1; }
     fi
 }
 
@@ -127,6 +122,12 @@ update_caddyfile_with_subscription() {
 
 install_subscription() {
     if [ "$REINSTALL_SUBSCRIPTION" = true ]; then
+        # the running page is stopped only now, when all the answers are known
+        if [ -f /opt/remnawave/subscription/docker-compose.yml ]; then
+            warn "$(get_string install_subscription_stopping)"
+            (cd /opt/remnawave/subscription && docker compose down) || true
+            docker rmi remnawave/subscription-page:latest 2>/dev/null || true
+        fi
         info "$(get_string install_subscription_installing)"
         mkdir -p /opt/remnawave/subscription
         cd /opt/remnawave/subscription
@@ -237,9 +238,12 @@ main() {
         warn "$(get_string install_subscription_domain_empty)"
     done
 
-    question "$(get_string install_subscription_enter_sub_port)"
-    SUB_PORT="$REPLY"
-    SUB_PORT=${SUB_PORT:-3010}
+    while true; do
+        question "$(get_string install_subscription_enter_sub_port)"
+        SUB_PORT="${REPLY:-3010}"
+        is_valid_port "$SUB_PORT" && break
+        warn "$(get_string "install_full_node_port_must_be_number")"
+    done
 
     while true; do
         if [ "$LANGUAGE" = "en" ]; then

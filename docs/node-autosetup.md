@@ -332,7 +332,7 @@ existing_node=no
 - `os`, `systemd`, `running` (уже идёт);
 - `swap` (в контейнере — `fail`);
 - `ipv6` (нет IPv4 default route или SSH по IPv6 — `fail`);
-- `netplan` (нет netplan или адрес не назначен интерфейсу — `fail`);
+- `netplan` (нет netplan — `fail`; адрес ещё не назначен интерфейсу — `warn`: скрипт добавит его сам, но провайдер должен был выдать его этому серверу);
 - `disk` (меньше 3 ГБ — `fail`);
 - `existing_node`;
 - `keep_secret` и `keep_dns` (при `KEEP_*`);

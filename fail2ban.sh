@@ -158,6 +158,18 @@ has_systemd() {
     [[ -d /run/systemd/system ]]
 }
 
+# DPkg::Lock::Timeout does not cover the package list lock of `apt-get update`: retry (up to 3 min).
+apt_update() {
+    local out i
+    for ((i = 0; i < 36; i++)); do
+        out=$(LC_ALL=C apt-get "${APT_OPTS[@]}" update 2>&1) && return 0
+        [[ $out == *"Could not get lock"* || $out == *"Unable to lock"* ]] || break
+        sleep 5
+    done
+    printf '%s\n' "$out" >&2
+    return 1
+}
+
 # Detect SSH ports from ssh.socket (socket activation, Ubuntu 22.10+) or sshd config.
 detect_ssh_ports() {
     local ports=""
@@ -419,7 +431,7 @@ do_install() {
 
     info "Installing packages: ${pkgs[*]}"
     export DEBIAN_FRONTEND=noninteractive
-    apt-get "${APT_OPTS[@]}" update >/dev/null || die "apt-get update failed."
+    apt_update || die "apt-get update failed."
     apt-get "${APT_OPTS[@]}" install --no-install-recommends "${pkgs[@]}" >/dev/null ||
         die "Could not install: ${pkgs[*]}"
 

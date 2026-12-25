@@ -612,6 +612,18 @@ script_path() { # download (or locate) script, print its path
     echo "$dst"
 }
 
+# DPkg::Lock::Timeout does not cover the package list lock of `apt-get update`: retry (up to 3 min).
+apt_update() {
+    local out i
+    for ((i = 0; i < 36; i++)); do
+        out=$(LC_ALL=C apt-get -y -qq -o DPkg::Lock::Timeout=180 update 2>&1) && return 0
+        [[ $out == *"Could not get lock"* || $out == *"Unable to lock"* ]] || break
+        sleep 5
+    done
+    printf '%s\n' "$out" >&2
+    return 1
+}
+
 ensure_downloader() {
     [[ -n $LOCAL_DIR ]] && return 0
     if command -v curl >/dev/null 2>&1 || command -v wget >/dev/null 2>&1; then
@@ -619,7 +631,7 @@ ensure_downloader() {
     fi
     info "Устанавливаю curl..."
     export DEBIAN_FRONTEND=noninteractive
-    if ! apt-get -y -qq -o DPkg::Lock::Timeout=180 update >/dev/null ||
+    if ! apt_update ||
         ! apt-get -y -qq -o DPkg::Lock::Timeout=180 install curl >/dev/null; then
         die "Не удалось установить curl."
     fi
