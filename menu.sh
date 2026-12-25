@@ -525,7 +525,7 @@ configure_5() {
     section 5
     action=$(ask_choice "Действие" 1 "1|установить / обновить настройки" "2|удалить fail2ban")
     if [[ $action == 2 ]]; then
-        ARGS[5]="--uninstall"
+        ARGS[5]="--uninstall --yes"
         return
     fi
     maxretry=$(ask_valid "Неудачных попыток до бана" "2" v_maxretry "Число от 1 до 100")

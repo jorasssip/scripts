@@ -22,6 +22,7 @@ DEF_FINDTIME="1h"
 DEF_MAXTIME="1y"
 DEF_INCREMENT=1
 BASE_IGNOREIP="127.0.0.1/8 ::1"
+APT_OPTS=(-y -qq -o DPkg::Lock::Timeout=180) # wait for a running apt instead of failing
 
 # ---------- output helpers ----------
 
@@ -53,6 +54,7 @@ Actions:
   --status            Show fail2ban and sshd jail status
   --unban IP          Unban an IP address
   --uninstall         Remove this configuration and the fail2ban package
+  -y, --yes           Do not ask for confirmation of --uninstall
   -h, --help          Show this help
 
 Time units: s, m, h, d, w, mo (30d), y (365d). A plain number means seconds.
@@ -105,11 +107,28 @@ validate_maxretry() {
     fi
 }
 
+# IPv4 or IPv6 address, optionally with a prefix. fail2ban itself accepts a mistyped
+# address silently, and the IP that was meant to be safe gets banned.
+valid_ip() {
+    local addr="${1%%/*}" prefix="" max=32 o
+    [[ $1 == */* ]] && prefix="${1#*/}"
+    if [[ $addr == *:* ]]; then
+        [[ $addr =~ ^[0-9A-Fa-f:.]+$ ]] || return 1
+        max=128
+    else
+        [[ $addr =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)\.([0-9]+)$ ]] || return 1
+        for o in "${BASH_REMATCH[@]:1}"; do
+            [[ $o =~ ^(0|[1-9][0-9]{0,2})$ ]] && ((o <= 255)) || return 1
+        done
+    fi
+    [[ $1 != */* ]] || { [[ $prefix =~ ^(0|[1-9][0-9]{0,2})$ ]] && ((prefix <= max)); }
+}
+
 # Normalize and validate an IP/CIDR list. Prints space separated list.
 normalize_iplist() {
     local raw="$1" item out=()
     for item in ${raw//,/ }; do
-        [[ $item =~ ^[0-9A-Fa-f:.]+(/[0-9]{1,3})?$ ]] || die "Invalid IP/CIDR in ignore list: '$item'."
+        valid_ip "$item" || die "Invalid IP/CIDR in ignore list: '$item'."
         out+=("$item")
     done
     echo "${out[*]:-}"
@@ -281,17 +300,21 @@ show_status() {
 }
 
 do_unban() {
-    local ip="$1"
-    [[ $ip =~ ^[0-9A-Fa-f:.]+$ ]] || die "Invalid IP: '$ip'"
+    local ip="$1" out
+    valid_ip "$ip" || die "Invalid IP: '$ip'"
     fail2ban-client ping >/dev/null 2>&1 || die "fail2ban server is not running."
-    if fail2ban-client set sshd unbanip "$ip" >/dev/null 2>&1; then
-        ok "Unbanned $ip"
-    else
-        die "Failed to unban $ip (is it banned?)"
-    fi
+    out=$(fail2ban-client set sshd unbanip "$ip" 2>&1) || die "Failed to unban $ip: $out"
+    # exit code is 0 even when nothing was unbanned; the output is the number of lifted bans
+    [[ $out != 0 ]] || die "$ip is not banned."
+    ok "Unbanned $ip"
 }
 
 do_uninstall() {
+    # Without a terminal (Nodekeep, automation) there is nobody to ask: remove at once.
+    if ((ASSUME_YES == 0 && HAVE_TTY == 1)) && ! ask_yn "Remove fail2ban and lift all bans?" "N"; then
+        echo "Aborted. Nothing was changed."
+        exit 0
+    fi
     info "Removing fail2ban configuration and package..."
     if has_systemd; then
         systemctl disable --now fail2ban >/dev/null 2>&1 || true
@@ -300,7 +323,8 @@ do_uninstall() {
     fi
     rm -f "$JAIL_FILE" "$CORE_FILE"
     if dpkg -s fail2ban >/dev/null 2>&1; then
-        DEBIAN_FRONTEND=noninteractive apt-get purge -y -qq fail2ban >/dev/null
+        DEBIAN_FRONTEND=noninteractive apt-get "${APT_OPTS[@]}" purge fail2ban >/dev/null ||
+            die "Could not remove the fail2ban package."
     fi
     ok "fail2ban removed. Existing bans are lifted."
 }
@@ -395,8 +419,9 @@ do_install() {
 
     info "Installing packages: ${pkgs[*]}"
     export DEBIAN_FRONTEND=noninteractive
-    apt-get update -qq
-    apt-get install -y -qq --no-install-recommends "${pkgs[@]}" >/dev/null
+    apt-get "${APT_OPTS[@]}" update >/dev/null || die "apt-get update failed."
+    apt-get "${APT_OPTS[@]}" install --no-install-recommends "${pkgs[@]}" >/dev/null ||
+        die "Could not install: ${pkgs[*]}"
 
     ver=$(fail2ban-client --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+(\.[0-9]+)?' | head -n1)
     info "fail2ban version: ${ver:-unknown}"
@@ -460,6 +485,7 @@ FINDTIME_RAW="$DEF_FINDTIME"
 MAXTIME_RAW="$DEF_MAXTIME"
 INCREMENT="$DEF_INCREMENT"
 IGNORE_EXTRA=""
+ASSUME_YES=0
 PORTS=""
 BANTIME=0 FINDTIME=0 MAXTIME=0 IGNOREIP=""
 
@@ -484,6 +510,7 @@ main() {
             --status) action="status" ;;
             --unban) need_val "$@"; action="unban"; unban_ip="$2"; shift ;;
             --uninstall) action="uninstall" ;;
+            -y | --yes) ASSUME_YES=1 ;;
             -h | --help) usage; exit 0 ;;
             *) die "Unknown option: $1 (see --help)" ;;
         esac

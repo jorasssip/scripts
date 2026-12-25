@@ -245,16 +245,21 @@ set_swappiness() {
 # ---------- actions ----------
 
 enable_swap() {
-    local size="$1" swappiness="${2:-}" free_mb
+    local size="$1" swappiness="${2:-}" free_mb old_mb=0 kept=""
+
+    # Check the space before touching the existing swap: its own size will be freed.
+    if [[ -e $SWAPFILE ]]; then
+        old_mb=$(du -m "$SWAPFILE" | awk '{ print $1 }')
+        kept=" The existing swap file was not changed."
+    fi
+    free_mb=$(($(free_space_mb) + old_mb))
+    if ((free_mb < size + RESERVE_MB)); then
+        die "Not enough disk space: need ${size} MB + ${RESERVE_MB} MB reserve, available ${free_mb} MB.${kept}"
+    fi
 
     if [[ -e $SWAPFILE ]]; then
         info "Swap file $SWAPFILE already exists, replacing it..."
         remove_swapfile
-    fi
-
-    free_mb=$(free_space_mb)
-    if ((free_mb < size + RESERVE_MB)); then
-        die "Not enough disk space: need ${size} MB + ${RESERVE_MB} MB reserve, available ${free_mb} MB."
     fi
 
     info "Creating swap file $SWAPFILE (${size} MB)..."
