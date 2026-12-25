@@ -16,7 +16,7 @@ bash <(curl -fsSL raw.githubusercontent.com/jorasssip/scripts/main/menu.sh)
 curl -fsSL raw.githubusercontent.com/jorasssip/scripts/main/menu.sh | sudo bash
 ```
 
-Каждый скрипт можно запускать и отдельно — команды ниже.
+Каждый скрипт можно запускать и отдельно — команды ниже. О самом меню: [docs/menu.md](docs/menu.md).
 
 ## 🤖 Тихая установка ноды (node-autosetup)
 
@@ -36,6 +36,8 @@ bash <(curl -fsSL raw.githubusercontent.com/jorasssip/scripts/<COMMIT>/node-auto
 bash <(curl -fsSL raw.githubusercontent.com/jorasssip/scripts/main/swapfile.sh) --enable --size 2048
 ```
 
+Все параметры: [docs/swapfile.md](docs/swapfile.md).
+
 ## fail2ban
 
 Защита SSH от перебора паролей: бан после 2 неудачных попыток на 30 дней, повторные нарушители банятся всё дольше (до года):
@@ -44,6 +46,8 @@ bash <(curl -fsSL raw.githubusercontent.com/jorasssip/scripts/main/swapfile.sh) 
 bash <(curl -fsSL raw.githubusercontent.com/jorasssip/scripts/main/fail2ban.sh) --maxretry 2 --bantime 30d
 ```
 
+Все параметры: [docs/fail2ban.md](docs/fail2ban.md).
+
 ## IPv6
 
 Отключает IPv6 (настройка сохраняется после перезагрузки). Чтобы включить обратно, замените `off` на `on`:
@@ -51,6 +55,8 @@ bash <(curl -fsSL raw.githubusercontent.com/jorasssip/scripts/main/fail2ban.sh) 
 ```bash
 bash <(curl -fsSL raw.githubusercontent.com/jorasssip/scripts/main/ipv6.sh) off
 ```
+
+Все параметры: [docs/ipv6.md](docs/ipv6.md).
 
 ## ufw
 
@@ -81,6 +87,8 @@ bash <(curl -fsSL raw.githubusercontent.com/jorasssip/scripts/main/ufw.sh) --pro
 
 Вручную: `--http` / `--no-http`. Ставить ufw можно и до установки ноды.
 
+Все параметры: [docs/ufw.md](docs/ufw.md).
+
 ## Netplan primary IP
 
 Меняет основной исходящий IPv4 на Ubuntu через Netplan policy routing: с бэкапом, проверкой и автоматическим откатом через 180 секунд, если что-то пошло не так. Интерактивно предлагает два действия: 1 — установить/заменить новый основной IPv4, 2 — вернуть исходный единственный IPv4:
@@ -99,7 +107,7 @@ curl -fsSL https://raw.githubusercontent.com/jorasssip/scripts/main/netplan-prim
 curl -fsSL https://raw.githubusercontent.com/jorasssip/scripts/main/netplan-primary-ip.sh | sudo bash -s -- 2
 ```
 
-Подробности — в репозитории [netplan-primary-ip](https://github.com/jorasssip/netplan-primary-ip).
+Требования к серверу, защита от потери доступа и cloud-init: [docs/netplan-primary-ip.md](docs/netplan-primary-ip.md).
 
 ## hidepid
 
@@ -110,6 +118,8 @@ bash <(curl -fsSL raw.githubusercontent.com/jorasssip/scripts/main/hidepid.sh) o
 ```
 
 Важно: systemd официально не поддерживает глобальный hidepid. На сервере, куда заходит только root, ничего не меняется; у других пользователей вне группы `proc` могут сломаться пользовательские сессии (D-Bus) — скрипт покажет таких пользователей, админов добавьте в группу: `usermod -aG proc <user>`.
+
+Все параметры: [docs/hidepid.md](docs/hidepid.md).
 
 ## Автообновление
 
@@ -131,6 +141,8 @@ bash <(curl -fsSL raw.githubusercontent.com/jorasssip/scripts/main/autoupdate.sh
 Любую часть пресета можно изменить: `--reboot never|needed|weekly`, `--reboot-time 02:30`, `--reboot-day Sun`, `--no-restart bot.service,bot1.service`, `--containers caddy,remnawave-subscription-page`. Без вопросов — `--yes`, состояние — `--status`, вернуть настройки системы — `--uninstall`.
 
 Перезагрузка ждёт конца обновления и пропускается, если в этот момент кто-то вручную работает с apt. Время ноды выбирается по `machine-id` из 12 вариантов, поэтому у двух нод оно может совпасть: тогда задайте `--reboot-time`. Ставятся только обновления, разрешённые `unattended-upgrades` (по умолчанию безопасность); Docker и сторонние репозитории не обновляются.
+
+Все параметры: [docs/autoupdate.md](docs/autoupdate.md).
 
 ## RemnaSetup
 
