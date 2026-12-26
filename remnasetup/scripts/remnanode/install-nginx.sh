@@ -156,6 +156,8 @@ main() {
 
     update_nginx_config
 
+    check_certbot_renewal "$CERT_METHOD"
+
     echo ""
     success "$(get_string "install_nginx_node_installation_complete")"
 

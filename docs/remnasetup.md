@@ -27,6 +27,7 @@
 
 - RemnaSetup в неинтерактивном режиме (`NON_INTERACTIVE=true` или нет tty): `install-full.sh::apply_non_interactive_defaults` проверяет обязательные переменные заранее. `question()` при EOF завершает скрипт, а не зацикливается. Неинтерактивные команды `remnasetup.sh` возвращают код выхода скрипта.
 - В `node.sh` compose заполняется через `awk` + `ENVIRON`, а не `sed "s|..|$SECRET_KEY|"`: иначе ключ виден в `ps`.
+- HTTP-01: первый выпуск — `standalone` (nginx ещё не настроен), потом `check_certbot_renewal` переводит сертификат на `webroot` и делает пробное продление. Неудача установку не прерывает. При первом выпуске (`REMNASETUP_ACME_FORCE=1`) nginx останавливается всегда, даже если рядом уже есть `webroot`.
 - `acme-hook.sh` побайтно продублирован в `ufw.sh`, менять обе копии. Проверка — в [ufw.md](ufw.md).
 - `apt-get` в `functions.sh` — обёртка: ждёт занятый apt до 5 минут. `DPkg::Lock::Timeout` не действует на блокировку списков (`apt-get update`), поэтому там повтор в цикле. Такой же цикл есть в корневых скриптах (`apt_update`, `nas_apt_update`).
 - Docker ставится через `install_docker_engine`: `curl | sh` при неудачной загрузке возвращает успех.

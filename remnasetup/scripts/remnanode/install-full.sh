@@ -413,6 +413,7 @@ install_nginx_selfsteal() {
     setup_certbot_renewal
     setup_site
     update_nginx_config
+    check_certbot_renewal "$CERT_METHOD"
 }
 
 main() {

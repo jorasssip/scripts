@@ -20,7 +20,7 @@ bash <(curl -fsSL raw.githubusercontent.com/jorasssip/scripts/main/ufw.sh) --pro
 |----------|----------|
 | `--profile node\|web` | по умолчанию `node`; в `web` нет порта ноды, и `--panel-ip` запрещён |
 | `--panel-ip LIST` | IPv4 или подсети через запятую; без него скрипт спросит |
-| `--node-port N` | по умолчанию 3001 |
+| `--node-port N` | по умолчанию порт установленной ноды (`/opt/remnanode`), без ноды — 3001; если указан другой порт, скрипт предупредит |
 | `--ssh-port LIST` | если не подходит автоопределение |
 | `--http` / `--no-http` | держать 80/tcp открытым / закрытым |
 | `-y`, `--yes` | без подтверждения |
@@ -36,8 +36,9 @@ bash <(curl -fsSL raw.githubusercontent.com/jorasssip/scripts/main/ufw.sh) --pro
 
 ## Порт 80 (`auto`)
 
-- **Caddy** (сайт в `/etc/caddy/Caddyfile` или контейнер caddy) — открыт всегда, Caddy продлевает сертификаты в любой момент.
-- **certbot с HTTP-01** (`standalone`, `nginx`, `webroot`) — закрыт. Хук `/usr/local/sbin/remnasetup-acme-hook` открывает порт только на время продления. Если хук не поставился, порт остаётся открытым.
+- **Caddy** (сайт в `/etc/caddy/Caddyfile` при включённой службе caddy или контейнер caddy) — открыт всегда, Caddy продлевает сертификаты в любой момент.
+- **certbot с HTTP-01** (`standalone`, `nginx`, `webroot`) — закрыт. Хук `/usr/local/sbin/remnasetup-acme-hook` открывает порт только на время продления. Если хук не поставился, порт остаётся открытым. С `--no-http` хук тоже ставится, иначе сертификат перестал бы продлеваться.
+- После применения правил для таких сертификатов идёт **пробное продление** (`remnasetup-acme-hook check`, до минуты). Заодно `standalone` переводится на `webroot`, если nginx уже отдаёт проверочные файлы, и удаляется старый cron, который останавливал nginx. Не вышло — настройка сертификата возвращается, правила остаются, скрипт предупреждает.
 - **Уже открыт прошлым запуском** — остаётся открытым.
 - **DNS-01** и остальное — закрыт.
 
@@ -50,4 +51,7 @@ bash <(curl -fsSL raw.githubusercontent.com/jorasssip/scripts/main/ufw.sh) --pro
   ```
 
 - Хук подключён через `/etc/letsencrypt/renewal-hooks/{pre,post}`. Nginx он останавливает только для `standalone` и удаляет только то правило, которое открыл сам.
+- `certbot renew` без терминала ждёт до 8 минут. Отключает это `--no-random-sleep-on-renew`; в `certbot --help` флага не видно, проверять его наличие там нельзя.
+- `certbot reconfigure` нет в Debian 12 и Ubuntu 22.04, поэтому `to_webroot` правит файл в `/etc/letsencrypt/renewal` сам и откатывает его при неудаче.
+- Проверять без боевых серверов: контейнер с systemd и [Pebble](https://github.com/letsencrypt/pebble), в `/etc/letsencrypt/cli.ini` — `server` и `no-verify-ssl = true`.
 - Скрипт использует Nodekeep, см. правило в `CLAUDE.md`.

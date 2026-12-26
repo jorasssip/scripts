@@ -401,6 +401,20 @@ setup_certbot_renewal() {
     success "$(get_string "install_nginx_node_renewal_configured")"
 }
 
+# HTTP-01 only, after nginx is up with the self-steal site: from now on the certificate renews
+# through the running nginx (webroot) and 80/tcp is open in ufw only for the check.
+check_certbot_renewal() {
+    [[ "$1" == "2" ]] || return 0
+    if [ "$LANGUAGE" = en ]; then info "Checking certificate renewal (trial run)..."; else info "Проверка продления сертификата (пробный запуск)..."; fi
+    if "$ACME_HOOK" check; then
+        if [ "$LANGUAGE" = en ]; then success "The certificate will renew by itself"; else success "Сертификат будет продлеваться сам"; fi
+    elif [ "$LANGUAGE" = en ]; then
+        warn "The trial renewal failed. The site works; repeat later: $ACME_HOOK check"
+    else
+        warn "Пробное продление не прошло. Сайт работает; повторите позже: $ACME_HOOK check"
+    fi
+}
+
 update_nginx_config() {
     info "$(get_string "install_nginx_node_updating_config")"
 
