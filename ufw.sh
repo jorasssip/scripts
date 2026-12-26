@@ -7,7 +7,7 @@
 #
 # Rules: deny all incoming, allow all outgoing, allow SSH and 443/tcp from anywhere,
 # profile node: allow the node port (default 3001/tcp) only from the panel IP(s);
-# profile web (subscription page, site): nothing else. 80/tcp — see --http.
+# profile web (subscription page, site): nothing else. 80/tcp — see --http, 443/udp — --udp443.
 #
 # Usage:
 #   bash ufw.sh                                        # interactive (asks for panel IP)
@@ -50,6 +50,9 @@ Settings:
                         certbot with HTTP-01 (standalone, nginx, webroot): closed, a certbot
                         renewal hook opens it only while a certificate renews;
                         otherwise closed (DNS-01 needs no port 80)
+  --udp443 / --no-udp443
+                      Open / close 443/udp (Hysteria2, QUIC). Default: auto — open when the
+                      current rules allow it or the node (rw-core, xray, hysteria) listens there
   -y, --yes           Do not ask for confirmation
 
 Actions:
@@ -62,6 +65,7 @@ Applied rules (all existing ufw rules are reset first, ufw backs them up):
   allow <ssh ports>/tcp            from anywhere
   allow ${HTTPS_PORT}/tcp                  from anywhere
   allow 80/tcp                     from anywhere (only with --http / auto)
+  allow 443/udp                    from anywhere (only with --udp443 / auto)
   allow <node port>/tcp            from panel IP(s) only (profile node)
 IPv6 is disabled in ufw (IPV6=no): only IPv4 rules are created.
 
@@ -352,6 +356,24 @@ installed_node_port() {
     ! valid_port "$p" || echo "$p"
 }
 
+# Hysteria2 works over 443/udp: the reset must not cut it off.
+resolve_udp443() {
+    local rules listeners
+    UDP443_OPEN=0
+    case "$UDP443_MODE" in
+        yes) UDP443_OPEN=1 ;;
+        auto)
+            # `show added` also lists the rules of a disabled ufw
+            rules=$(ufw show added 2>/dev/null || true)
+            listeners=$(ss -Hulnp 'sport = :443' 2>/dev/null || true)
+            if grep -Eq '^ufw allow (in )?443(/udp)?( |$)' <<<"$rules" ||
+                grep -Eq '"(rw-core|xray|hysteria)' <<<"$listeners"; then
+                UDP443_OPEN=1
+            fi
+            ;;
+    esac
+}
+
 # Decide whether 80/tcp stays open. Caddy needs it permanently; certbot with HTTP-01 gets it
 # only while renewing through remnasetup-acme-hook (installed by apply_rules); DNS-01 never.
 resolve_http() {
@@ -558,6 +580,7 @@ print_summary() {
     elif ((HTTP_HOOK == 1)); then
         echo "  HTTP       80/tcp  only while certbot renews (HTTP-01, renewal hook)"
     fi
+    ((UDP443_OPEN == 0)) || echo "  Hysteria2  443/udp  from anywhere"
     for ip in $PANEL_IPS; do
         echo "  Node       ${NODE_PORT}/tcp  from ${ip}"
     done
@@ -578,6 +601,7 @@ apply_rules() {
         ufw allow in proto tcp from any to any port "$p" comment 'SSH' >/dev/null
     done
     ufw allow in proto tcp from any to any port "$HTTPS_PORT" comment 'HTTPS' >/dev/null
+    ((UDP443_OPEN == 0)) || ufw allow in proto udp from any to any port 443 comment 'Hysteria2' >/dev/null
     if ((HTTP_HOOK == 1)); then
         if write_acme_hook; then
             ok "certbot renewal hook installed: 80/tcp opens only while a certificate renews"
@@ -643,6 +667,7 @@ do_apply() {
     resolve_ssh_ports
     check_firewalld
     resolve_http
+    resolve_udp443
 
     if [[ $(ufw status 2>/dev/null | head -n1) == "Status: active" ]]; then
         echo
@@ -681,6 +706,8 @@ HTTP_OPEN=0
 HTTP_HOOK=0
 HTTP_REASON=""
 PROFILE="node"
+UDP443_MODE="auto"
+UDP443_OPEN=0
 
 main() {
     local action="apply" orig_args=("$@")
@@ -700,6 +727,8 @@ main() {
             -y | --yes) ASSUME_YES=1 ;;
             --http) HTTP_MODE="yes" ;;
             --no-http) HTTP_MODE="no" ;;
+            --udp443) UDP443_MODE="yes" ;;
+            --no-udp443) UDP443_MODE="no" ;;
             --status) action="status" ;;
             --disable) action="disable" ;;
             -h | --help) usage; exit 0 ;;
