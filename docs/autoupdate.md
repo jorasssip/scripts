@@ -15,12 +15,12 @@ bash <(curl -fsSL raw.githubusercontent.com/jorasssip/scripts/main/autoupdate.sh
 
 | Пресет | Перезагрузка | Дополнительно |
 |--------|--------------|---------------|
-| `node` | если система просит, 02:00–03:50 | время выбирается по `machine-id` из 12 вариантов |
+| `node` | если система просит, 01:20–01:58 | время выбирается по `machine-id` из 20 вариантов: после ночной установки и до 05:00 МСК |
 | `site` | если система просит, 02:00 | |
 | `panel` | суббота, 02:05 | после ежечасного бэкапа в :00 |
 | `bot` | суббота, 02:05 | `needrestart` не перезапускает службы бота |
 | `sub` | суббота, 02:05 | после загрузки проверяет контейнеры и запускает остановленные |
-| `monitor` | воскресенье, 02:00 | видит субботние перезагрузки остальных |
+| `monitor` | воскресенье, 02:00 | видит субботние перезагрузки остальных; ждёт конца своих `*backup*.service` |
 
 | Параметр | Значение |
 |----------|----------|
@@ -29,6 +29,7 @@ bash <(curl -fsSL raw.githubusercontent.com/jorasssip/scripts/main/autoupdate.sh
 | `--reboot-day Sun` | день для `weekly` |
 | `--no-restart LIST` | службы, которые не перезапускать; `auto` или `none` |
 | `--containers LIST` | контейнеры для проверки; `auto` или `none` |
+| `--wait-for LIST` | службы, конца которых ждёт перезагрузка (только `Type=oneshot`); `auto` — свои `*backup*.service`, `none` |
 | `--keep-tz` | не переводить часовой пояс сервера в UTC |
 | `--status`, `--uninstall` | показать состояние; вернуть настройки системы (пояс не возвращается) |
 
@@ -39,7 +40,7 @@ bash <(curl -fsSL raw.githubusercontent.com/jorasssip/scripts/main/autoupdate.sh
 Новая версия скрипта сама на серверы не попадает, его нужно запустить заново. Параметры пресета перезаписывают ручные настройки, поэтому:
 
 1. Прочитать `/etc/jorasssip-autoupdate.conf`.
-2. Запустить с тем же `--preset` и явно передать остальное: `--reboot`, `--reboot-time`, `--reboot-day`, `--no-restart`, `--containers`. Пустые `no_restart` и `containers` передавать как `none`, иначе пресеты `bot` и `sub` подставят `auto`.
+2. Запустить с тем же `--preset` и явно передать остальное: `--reboot`, `--reboot-time`, `--reboot-day`, `--no-restart`, `--containers`, `--wait-for`. Пустые `no_restart`, `containers` и `wait_for` передавать как `none`, иначе пресеты `bot`, `sub` и `monitor` подставят `auto`.
 3. Если часовой пояс сервера не UTC, добавить `--keep-tz`.
 4. Проверить `--status`.
 
@@ -49,6 +50,8 @@ bash <(curl -fsSL raw.githubusercontent.com/jorasssip/scripts/main/autoupdate.sh
 
 - Перезагружает только свой таймер `autoupdate-reboot`. Штатный `Automatic-Reboot` выключен: он считает время по поясу сервера. В юнитах время всегда с суффиксом `UTC`.
 - Ожидание ночного обновления даёт `After=` в юните, ручной apt ловит `ExecCondition` с `fuser`. Список блокировок там и в `apt_busy` должен совпадать.
+- `--wait-for` тоже добавляется в `After=`: порядок ждёт конца только у `Type=oneshot`, поэтому другие типы отклоняются.
+- Время `node` раньше 01:10 UTC ставить нельзя: перезагрузка прошла бы до установки обновлений.
 - Состояние — `/etc/jorasssip-autoupdate.conf`; его читает `status_7` в `menu.sh`.
 - `remove_legacy` узнаёт прежнюю ручную настройку по содержимому файлов и переносит её в `/var/backups/autoupdate`.
 - Не считать большие числа в awk: `mawk` из Debian 12 обрезает `%d` до 32 бит.

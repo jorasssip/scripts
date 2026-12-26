@@ -43,6 +43,7 @@ REBOOT_TIME=""  # HH:MM UTC
 REBOOT_DAY=""   # Mon..Sun
 NO_RESTART=""   # auto | none | a.service,b.service
 CONTAINERS=""   # auto | none | a,b
+WAIT_FOR=""     # auto | none | a.service,b.service
 SET_UTC=1
 ASSUME_YES=0
 BACKUP_DIR=""
@@ -60,12 +61,13 @@ Usage: autoupdate.sh [--preset NAME] [options]
        autoupdate.sh --status | --uninstall
 
 Presets (times are UTC):
-  node      reboot only when needed, 02:00-03:50 (slot picked per server)
+  node      reboot only when needed, 01:20-01:58 (time picked per server)
   site      reboot only when needed, 02:00
   panel     reboot every Saturday, 02:05 (after an hourly backup at :00)
   bot       reboot every Saturday, 02:05; bot services are not restarted by needrestart
   sub       reboot every Saturday, 02:05; running containers are checked after boot
-  monitor   reboot every Sunday, 02:00 (so it watches the Saturday reboots)
+  monitor   reboot every Sunday, 02:00 (so it watches the Saturday reboots);
+            waits for the running backup services
 
 Options (override the preset):
   --reboot MODE        never, needed or weekly
@@ -74,6 +76,8 @@ Options (override the preset):
   --no-restart LIST    Services needrestart must not restart: a.service,b.service,
                        auto (running custom *bot* services) or none
   --containers LIST    Docker containers to check after boot: a,b, auto (all running) or none
+  --wait-for LIST      Services the reboot waits for while they are running: a.service,
+                       auto (custom *backup* services) or none
   --keep-tz            Do not switch the server time zone to UTC
 
 Other:
@@ -109,12 +113,13 @@ current_tz() {
     timedatectl show -p Timezone --value 2>/dev/null || date +%Z
 }
 
-# Stable 10-minute slot between 02:00 and 03:50, so that nodes do not reboot together.
+# Stable time between 01:20 and 01:58 (20 slots, 2 minutes apart), so that nodes rarely reboot
+# together: after the nightly upgrade (starts by 01:10) and before 05:00 Moscow time.
 node_slot() {
     local n
     n=$(cat /etc/machine-id 2>/dev/null || hostname)
     n=$(cksum <<<"$n" | cut -d' ' -f1)
-    n=$((120 + n % 12 * 10))
+    n=$((80 + n % 20 * 2))
     printf '%02d:%02d\n' $((n / 60)) $((n % 60))
 }
 
@@ -131,6 +136,17 @@ detect_bot_services() {
         u=$(basename "$f")
         [[ $u != "$REBOOT_UNIT"* && $u != weekly-reboot.service ]] || continue
         systemctl is-active --quiet "$u" && out+=("$u")
+    done
+    local IFS=,
+    echo "${out[*]-}"
+}
+
+# Backup services with a unit file created by hand, running or not.
+detect_backup_services() {
+    local f out=()
+    for f in "$UNIT_DIR"/*backup*.service; do
+        [[ -f $f && ! -L $f && $f != *@.service ]] || continue
+        out+=("$(basename "$f")")
     done
     local IFS=,
     echo "${out[*]-}"
@@ -164,14 +180,14 @@ EOF
 }
 
 apply_preset() {
-    local mode time day="Sat" norestart="none" containers="none"
+    local mode time day="Sat" norestart="none" containers="none" waitfor="none"
     case "$PRESET" in
         node) mode=needed time=$(node_slot) ;;
         site) mode=needed time=02:00 ;;
         panel) mode=weekly time=02:05 ;;
         bot) mode=weekly time=02:05 norestart=auto ;;
         sub) mode=weekly time=02:05 containers=auto ;;
-        monitor) mode=weekly time=02:00 day=Sun ;;
+        monitor) mode=weekly time=02:00 day=Sun waitfor=auto ;;
         *) die "Unknown preset: '$PRESET' (node, site, panel, bot, sub, monitor)" ;;
     esac
     REBOOT="${REBOOT:-$mode}"
@@ -179,6 +195,20 @@ apply_preset() {
     REBOOT_DAY="${REBOOT_DAY:-$day}"
     NO_RESTART="${NO_RESTART:-$norestart}"
     CONTAINERS="${CONTAINERS:-$containers}"
+    WAIT_FOR="${WAIT_FOR:-$waitfor}"
+}
+
+# Checks service names, adds the missing .service, prints the list.
+check_services() {
+    local item fixed=()
+    for item in ${1//,/ }; do
+        [[ $item =~ ^[A-Za-z0-9_.@-]+$ ]] || die "Bad service name: '$item'"
+        [[ $item == *.service ]] || item+=".service"
+        systemctl cat "$item" >/dev/null 2>&1 || die "Service not found: $item"
+        fixed+=("$item")
+    done
+    local IFS=,
+    echo "${fixed[*]-}"
 }
 
 validate() {
@@ -194,14 +224,15 @@ validate() {
         [[ -n $NO_RESTART ]] || warn "No running custom *bot* services found: use --no-restart a.service,b.service"
     fi
     [[ $NO_RESTART != none ]] || NO_RESTART=""
-    local fixed=()
-    for item in ${NO_RESTART//,/ }; do
-        [[ $item =~ ^[A-Za-z0-9_.@-]+$ ]] || die "Bad service name: '$item'"
-        [[ $item == *.service ]] || item+=".service"
-        systemctl cat "$item" >/dev/null 2>&1 || die "Service not found: $item"
-        fixed+=("$item")
+    NO_RESTART=$(check_services "$NO_RESTART") || exit 1
+
+    [[ $WAIT_FOR != auto ]] || WAIT_FOR=$(detect_backup_services)
+    [[ $WAIT_FOR != none ]] || WAIT_FOR=""
+    WAIT_FOR=$(check_services "$WAIT_FOR") || exit 1
+    for item in ${WAIT_FOR//,/ }; do
+        # ordering waits for the end of a job only for oneshot services
+        [[ $(systemctl show "$item" -p Type --value) == oneshot ]] || die "--wait-for: $item is not Type=oneshot, the reboot would not wait for it"
     done
-    NO_RESTART=$(IFS=,; echo "${fixed[*]-}")
 
     if [[ $CONTAINERS == auto ]]; then
         CONTAINERS=$(detect_containers)
@@ -385,8 +416,8 @@ write_reboot() {
 # $MARK
 [Unit]
 Description=Planned reboot after unattended updates ($REBOOT)
-# waits if the nightly upgrade is still running
-After=apt-daily.service apt-daily-upgrade.service
+# waits if the nightly upgrade (or a listed service) is still running
+After=apt-daily.service apt-daily-upgrade.service${WAIT_FOR:+ ${WAIT_FOR//,/ }}
 
 [Service]
 Type=oneshot
@@ -486,6 +517,7 @@ reboot_time=$REBOOT_TIME
 reboot_day=$REBOOT_DAY
 no_restart=$NO_RESTART
 containers=$CONTAINERS
+wait_for=$WAIT_FOR
 EOF
 }
 
@@ -516,6 +548,7 @@ do_apply() {
     echo "  Package lists: every day 00:00 UTC (+ up to 10 min), limit 30 min"
     echo "  Upgrades:      every day 01:00 UTC (+ up to 10 min)"
     echo "  Reboot:        $(reboot_text)"
+    [[ -z $WAIT_FOR || $REBOOT == never ]] || echo "  Waits for:     $WAIT_FOR"
     [[ -z $NO_RESTART ]] || echo "  Not restarted: $NO_RESTART"
     [[ -z $CONTAINERS ]] || echo "  Checked:       $CONTAINERS (1 min after boot)"
     if ((SET_UTC == 1)) && [[ $tz != Etc/UTC && $tz != UTC ]]; then
@@ -573,6 +606,7 @@ do_status() {
         REBOOT=$(state_get reboot) REBOOT_TIME=$(state_get reboot_time) REBOOT_DAY=$(state_get reboot_day)
         ok "Configured, preset: $preset"
         echo "Reboot:          $(reboot_text)"
+        t=$(state_get wait_for); [[ -z $t ]] || echo "Reboot waits:    $t"
         t=$(state_get no_restart); [[ -z $t ]] || echo "Not restarted:   $t"
         t=$(state_get containers); [[ -z $t ]] || echo "Checked at boot: $t"
     else
@@ -615,7 +649,7 @@ do_uninstall() {
 main() {
     while (($#)); do
         case "$1" in
-            --preset | --reboot | --reboot-time | --reboot-day | --no-restart | --containers)
+            --preset | --reboot | --reboot-time | --reboot-day | --no-restart | --containers | --wait-for)
                 [[ $# -ge 2 && -n $2 ]] || die "$1 requires a value"
                 case "$1" in
                     --preset) PRESET="${2,,}" ;;
@@ -624,6 +658,7 @@ main() {
                     --reboot-day) REBOOT_DAY="$2" ;;
                     --no-restart) NO_RESTART="$2" ;;
                     --containers) CONTAINERS="$2" ;;
+                    --wait-for) WAIT_FOR="$2" ;;
                 esac
                 shift
                 ;;
